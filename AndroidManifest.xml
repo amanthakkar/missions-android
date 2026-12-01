@@ -1,0 +1,188 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Missions v0.7 — replay fix (close after Done/Snooze), recurrence
+     engine + Skip, blocked-mission path, FCM push (app side).
+     All v0.5-m4 behaviour kept: Potential tab, Worker relay client,
+     migration-safe CSV retirement, swipe rows + undo, 4 round icon
+     buttons, SQLite/outbox, exact alarms, boot recovery, FIFO queue,
+     lock-screen "Mission pending" notification, Doing 5-min loop,
+     voice button + feedback, delete-on-ack for audio files.
+     Firebase components are the manual manifest-merge of the
+     vendored AARs (libs/): FirebaseInitProvider, the
+     FirebaseInstanceIdReceiver, the base FirebaseMessagingService
+     (priority -500) + .FcmService (default priority, wins), one
+     ComponentDiscoveryService carrying every registrar, the
+     datatransport scheduler service/receiver, and GoogleApiActivity.
+     Permissions: the v0.6 eight, plus WAKE_LOCK and
+     com.google.android.c2dm.permission.RECEIVE (FCM). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.reminders"
+    android:versionCode="12"
+    android:versionName="0.7">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="com.google.android.c2dm.permission.RECEIVE" />
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+
+    <application
+        android:label="Missions"
+        android:icon="@android:drawable/ic_dialog_info"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="Missions">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- One-time setup screen (v0.3): four permission cards. -->
+        <activity
+            android:name=".SetupActivity"
+            android:exported="false"
+            android:label="Setup" />
+
+        <!-- Diagnostics screen v1 (v0.5 M1): permission/alarm/sync status
+             + test-mission button. -->
+        <activity
+            android:name=".DiagnosticsActivity"
+            android:exported="false"
+            android:label="Diagnostics" />
+
+        <!-- Half-screen popup shown over whatever app is in the foreground.
+             Translucent theme: the current app stays visible behind it.
+             v0.5 M3: NEVER shows over the lock screen (Q4 reversed Nov 29)
+             — no showOnLockScreen, no setTurnScreenOn; a locked phone gets
+             the title-free "Mission pending" notification instead. -->
+        <activity
+            android:name=".OverlayActivity"
+            android:exported="false"
+            android:theme="@style/OverlayTheme"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true" />
+
+        <receiver
+            android:name=".AlarmReceiver"
+            android:exported="false" />
+
+        <!-- Boot / update / clock-change recovery (v0.5 M2): re-arms
+             every alarm from the store. Never launches an activity. -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Firebase (v0.7, manual manifest merge — see the header
+             comment). The Play services version meta-data resolves
+             from the vendored play-services-basement resources. -->
+        <meta-data
+            android:name="com.google.android.gms.version"
+            android:value="@integer/google_play_services_version" />
+
+        <provider
+            android:name="com.google.firebase.provider.FirebaseInitProvider"
+            android:authorities="com.example.reminders.firebaseinitprovider"
+            android:directBootAware="true"
+            android:exported="false"
+            android:initOrder="100" />
+
+        <receiver
+            android:name="com.google.firebase.iid.FirebaseInstanceIdReceiver"
+            android:exported="true"
+            android:permission="com.google.android.c2dm.permission.SEND">
+            <intent-filter>
+                <action android:name="com.google.android.c2dm.intent.RECEIVE" />
+            </intent-filter>
+            <meta-data
+                android:name="com.google.android.gms.cloudmessaging.FINISHED_AFTER_HANDLED"
+                android:value="true" />
+        </receiver>
+
+        <!-- Base service (priority -500, from the firebase-messaging
+             AAR) + our subclass (default priority, wins routing). -->
+        <service
+            android:name="com.google.firebase.messaging.FirebaseMessagingService"
+            android:directBootAware="true"
+            android:exported="false">
+            <intent-filter android:priority="-500">
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".FcmService"
+            android:directBootAware="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!-- One ComponentDiscoveryService carrying every registrar
+             from the vendored AARs (firebase-common,
+             firebase-datatransport, firebase-installations,
+             firebase-messaging). -->
+        <service
+            android:name="com.google.firebase.components.ComponentDiscoveryService"
+            android:directBootAware="true"
+            android:exported="false">
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.FirebaseCommonKtxRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.datatransport.TransportRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.installations.FirebaseInstallationsKtxRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.installations.FirebaseInstallationsRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.messaging.FirebaseMessagingKtxRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+            <meta-data
+                android:name="com.google.firebase.components:com.google.firebase.messaging.FirebaseMessagingRegistrar"
+                android:value="com.google.firebase.components.ComponentRegistrar" />
+        </service>
+
+        <!-- Datatransport scheduler (firebase-installations /
+             messaging delivery) + backend discovery. -->
+        <service
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver"
+            android:exported="false" />
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            android:exported="false">
+            <meta-data
+                android:name="backend:com.google.android.datatransport.cct.CctBackendFactory"
+                android:value="cct" />
+        </service>
+
+        <activity
+            android:name="com.google.android.gms.common.api.GoogleApiActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="false" />
+
+    </application>
+</manifest>

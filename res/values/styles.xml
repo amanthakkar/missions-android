@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Translucent theme for the overlay popup activity: the app underneath
+         stays visible behind the half-screen sheet. -->
+    <style name="OverlayTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.48</item>
+        <!-- Mockup scrim: rgba(12,13,18,.48) over the foreground app. -->
+    </style>
+</resources>

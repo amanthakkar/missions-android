@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Missions</string>
+    <string name="mission_title_hint">Mission name</string>
+    <string name="add_mission">Add mission</string>
+    <string name="preview_popup">Preview popup</string>
+    <string name="grant_overlay">Grant \"Display over other apps\"</string>
+    <string name="overlay_granted">Overlay permission granted</string>
+    <string name="overlay_missing">Missions pop up over any app. Grant the overlay permission so they can appear.</string>
+    <string name="done">Done</string>
+    <string name="snooze">Snooze</string>
+    <string name="edit">Edit</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="delete">Delete</string>
+    <string name="show_more">Show more</string>
+    <string name="custom_time">Pick a time</string>
+    <string name="mission_passed">MISSION PASSED!</string>
+    <string name="mission_failed">MISSION FAILED</string>
+    <string name="no_missions">No missions yet. Add one below.</string>
+    <string name="sync_sheet">Sync from Sheet</string>
+    <string name="sheet_settings">Sheet settings</string>
+    <string name="sheet_settings_hint">Spreadsheet id or full Google Sheets URL. The sheet must be shared as "Anyone with the link can view".</string>
+    <string name="sync_imported">Synced %1$d new mission(s) from the Sheet.</string>
+    <string name="sync_uptodate">Sheet is up to date — no new missions.</string>
+    <string name="sync_failed">Sheet sync failed: %1$s — is the sheet shared as Anyone with the link?</string>
+
+    <!-- v0.3 mockup copy -->
+    <string name="greeting_morning">Good morning, User</string>
+    <string name="greeting_afternoon">Good afternoon, User</string>
+    <string name="greeting_evening">Good evening, User</string>
+    <string name="missions_left_today">%1$s · %2$d missions left today</string>
+    <string name="missions_left_today_one">%1$s · 1 mission left today</string>
+    <string name="section_today">TODAY</string>
+    <string name="section_no_deadline">NO DEADLINE</string>
+    <string name="section_tomorrow">TOMORROW</string>
+    <string name="section_later">LATER</string>
+    <string name="overdue_delayed">Overdue · delayed %1$d times</string>
+    <string name="overdue_once">Overdue · delayed once</string>
+    <string name="no_due_time">No due time</string>
+    <string name="mission_failed_badge">Mission Failed — delayed too long · still on your list</string>
+    <string name="failed_stamp">MISSION FAILED</string>
+    <string name="set_by_anton">set by Anton</string>
+    <string name="set_by_you">set by you</string>
+    <string name="snooze_title">Snooze this mission</string>
+    <string name="snooze_sub">You just pick when — saved on this phone.</string>
+    <string name="show_less">Show less</string>
+    <string name="pick_specific_time">Pick a specific time…</string>
+    <string name="snooze_until">Snooze until…</string>
+    <string name="edit_title">Edit mission</string>
+    <string name="edit_sub">Changes are saved on this phone only — Anton doesn\'t see them yet.</string>
+    <string name="mission_text_label">MISSION TEXT</string>
+    <string name="list_label">LIST</string>
+    <string name="save_changes">Save changes</string>
+    <string name="completed_check">✓ Completed</string>
+    <string name="close">Close</string>
+    <string name="back">‹ Back</string>
+    <string name="tab_lists">Lists</string>
+    <string name="tab_calendar">Calendar</string>
+    <string name="tab_profile">Profile</string>
+    <string name="tab_potential">Potential</string>
+    <string name="new_mission">New mission</string>
+    <string name="no_deadline_check">No due time — just a list item</string>
+    <string name="note_hint">Note (optional — shown on the popup)</string>
+    <string name="custom_list_hint">Custom list name (optional)</string>
+    <string name="list_personal">Personal</string>
+    <string name="list_home">Home</string>
+    <string name="list_travel">Travel</string>
+    <string name="list_shared">Shared</string>
+    <string name="profile_title">Profile</string>
+    <string name="activity_log_title">ACTIVITY LOG</string>
+    <string name="activity_log_empty">Nothing yet — missions firing and taps will show here.</string>
+    <string name="failed_threshold_note">Mission Failed after 3 snoozes — your rule, decided Nov 28, 2026.</string>
+    <string name="open_setup">Open setup</string>
+    <string name="version_label">Missions v0.7</string>
+
+    <!-- v0.5 M4: Potential inbox -->
+    <string name="potential_title">Potential missions</string>
+    <string name="potential_sub">Things Anton knows about that you haven\'t accepted yet. Tap one to turn it into a mission — or dismiss it. Potentials never pop up and never count as overdue.</string>
+    <string name="potential_search_hint">Search potentials…</string>
+    <string name="potential_show_dismissed">Show dismissed</string>
+    <string name="potential_hide_dismissed">Hide dismissed</string>
+    <string name="potential_add">Add potential</string>
+    <string name="potential_add_hint">What should Anton keep track of?</string>
+    <string name="potential_empty">Nothing waiting — the inbox is clear.</string>
+    <string name="potential_empty_dismissed">No dismissed items.</string>
+    <string name="potential_no_due">No due date</string>
+    <string name="potential_already_done">✅ Already done</string>
+    <string name="potential_not_doing">❌ Not doing this</string>
+    <string name="potential_restore">Restore to inbox</string>
+    <string name="potential_done_toast">Marked done — Anton will close it when sync lands</string>
+    <string name="potential_not_doing_toast">Not doing this — Anton won\'t bring it up again</string>
+    <string name="potential_converted_toast">Potential converted to a mission</string>
+    <string name="potential_due_line">Due %1$s</string>
+    <string name="sync_potentials_seeded">%1$d potential(s) seeded.</string>
+
+    <!-- v0.6: swipe undo bar + voice capture -->
+    <string name="mission_done">Mission done</string>
+    <string name="undo">UNDO</string>
+    <string name="voice_confirm_title">Voice note</string>
+    <string name="voice_transcript_hint">What you said…</string>
+    <string name="voice_add_no_time">Add (no due time)</string>
+    <string name="voice_add_with_time">Add with time</string>
+    <string name="voice_note_title">Voice note</string>
+
+    <!-- v0.6.1: audio feedback overhaul + delete-on-ack -->
+    <string name="voice_listening_status">Listening…</string>
+    <string name="voice_recording_status">Recording…</string>
+    <string name="voice_stop_recording">Tap to stop</string>
+    <string name="voice_no_match">Didn\'t catch that — try again</string>
+    <string name="voice_try_again">Try again</string>
+    <string name="voice_speech_failed">Speech didn\'t work — recording audio instead</string>
+    <string name="voice_mic_denied_title">Microphone needed</string>
+    <string name="voice_mic_denied_msg">Missions needs the microphone to take voice notes. Allow it in Settings, or type the mission instead.</string>
+    <string name="voice_open_settings">Open Settings</string>
+    <string name="voice_not_now">Not now</string>
+    <string name="voice_audio_only">Audio only — no transcript</string>
+    <string name="voice_play">Play back</string>
+    <string name="voice_stop_playback">Stop playback</string>
+    <string name="voice_playing">Playing…</string>
+    <string name="voice_rerecord">Re-record</string>
+    <string name="voice_save_note">Save voice note</string>
+    <string name="voice_saved_short">Voice note saved</string>
+    <string name="voice_could_not_play">Couldn\'t play that recording</string>
+    <string name="voice_heard_in">Heard in %1$s</string>
+    <string name="voice_record_failed">Couldn\'t record audio on this phone</string>
+    <string name="voice_delete_note">Delete recording</string>
+
+    <!-- v0.4: Doing mode + non-dismissible popup -->
+    <string name="doing">Doing</string>
+    <string name="doing_started">Doing — check in 5 min</string>
+    <string name="doing_started_sub">I\'ll pop back up in 5 minutes and ask if you did it.</string>
+    <string name="did_you_do_it">Did you do it?</string>
+    <string name="doing_check_yes">Yes, did it</string>
+    <string name="doing_check_no">Not yet</string>
+    <string name="doing_check_note">No answer keeps the mission pending — it never auto-completes.</string>
+    <string name="doing_no_again">No problem — I\'ll ask again in 5 minutes</string>
+    <string name="doing_no_again_sub">Keep going — I\'ll check back in 5 minutes.</string>
+    <string name="got_it">Got it</string>
+
+    <!-- v0.5 M2: emergency defer + FIFO queue + missed banner -->
+    <string name="need_a_moment">Need a moment</string>
+    <string name="defer_title">Need a moment?</string>
+    <string name="defer_sub">This only hides the popup for 10 minutes. The mission stays active and will come back.</string>
+    <string name="defer_hide">Hide for 10 minutes</string>
+    <string name="next_mission">Next mission (%1$d waiting)</string>
+    <string name="missed_banner">%1$d mission(s) missed while the phone was off — still on your list below.</string>
+    <string name="missed_clear">Clear</string>
+
+    <!-- v0.7: recurrence + blocked missions + close-after-action -->
+    <string name="skip_this_one">Skip this one</string>
+    <string name="blocked_heading">What\'s getting in the way?</string>
+    <string name="blocked_sub">One tap — I\'ll tell Anton so he can help instead of just reminding you again.</string>
+    <string name="blocked_not_now">Not now</string>
+    <string name="blocked_line">Blocked: %1$s</string>
+    <string name="repeat_label">REPEAT</string>
+    <string name="repeat_end_label">ENDS</string>
+</resources>

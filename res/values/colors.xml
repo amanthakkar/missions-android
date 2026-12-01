@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Mockup palette (v0.3) — from the "Reminders App Mockups" Space.
+         Light theme: phone screens stay light even in dark mode. -->
+    <color name="sheet_bg">#111111</color>
+    <color name="sheet_bg2">#1C1C1C</color>
+    <color name="gold">#FFC800</color>
+    <color name="gold_dark">#B78F00</color>
+    <color name="text_primary">#FFFFFF</color>
+    <color name="text_secondary">#B0B0B0</color>
+    <color name="red_failed">#E53935</color>
+    <color name="divider">#333333</color>
+
+    <!-- v0.3 mockup colours -->
+    <color name="mockup_bg">#F4F5F8</color>
+    <color name="mockup_surface">#FFFFFF</color>
+    <color name="mockup_ink">#191C22</color>
+    <color name="mockup_muted">#5B6370</color>
+    <color name="mockup_accent">#2F6BFF</color>
+    <color name="mockup_pale_blue">#E8EFFF</color>
+    <color name="mockup_green">#17995A</color>
+    <color name="mockup_pale_green">#E2F5EA</color>
+    <color name="mockup_red">#E2483A</color>
+    <color name="mockup_pink_card">#FFF8F7</color>
+    <color name="mockup_amber">#B97A0C</color>
+    <color name="mockup_gold">#FFC21F</color>
+    <color name="mockup_border">#C9CED6</color>
+</resources>

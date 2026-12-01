@@ -1,0 +1,7 @@
+google-services.json
+dist/
+build/
+*.apk
+*.idsig
+debug.keystore
+.DS_Store

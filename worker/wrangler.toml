@@ -1,0 +1,18 @@
+name = "missions-sync"
+main = "worker.js"
+compatibility_date = "2026-11-29"
+
+# KV namespace for durable event storage (events + seq counter +
+# acks + potentials). Create with:
+#   wrangler kv namespace create EVENTS_KV
+# then paste the returned id below (and the preview_id for local dev).
+[[kv_namespaces]]
+binding = "EVENTS_KV"
+id = "YOUR_KV_NAMESPACE_ID"
+preview_id = "YOUR_KV_NAMESPACE_ID"
+
+# Secrets (never in this file — set with `wrangler secret put`):
+#   APP_TOKENS                 comma-separated per-device UUID tokens
+#   ANTON_TOKEN                shared secret for Anton-side calls (/acks)
+#   SPREADSHEET_ID             the Missions workbook id (Sheets seam)
+#   GOOGLE_SERVICE_ACCOUNT_JSON  service-account JSON (Sheets seam; optional)
