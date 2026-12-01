@@ -1,5 +1,5 @@
 #!/bin/bash
-# Full host test suite for Missions (v0.7). Compiles each pure-logic
+# Full host test suite for Missions (v0.8). Compiles each pure-logic
 # class + its test with the JDK 17 toolchain and runs them. All
 # suites must pass; any failure exits non-zero.
 # SheetSyncTest is parser-only here (a synthetic 2-row CSV) — the
@@ -22,13 +22,20 @@ run() {
 run DoingTest $S/Doing.java test/DoingTest.java
 run OutboxTest $S/OutboxPolicy.java test/OutboxTest.java
 run WorkerSyncTest $S/WorkerSync.java $S/OutboxPolicy.java $S/MissionEvent.java test/WorkerSyncTest.java
-run MigrationTest $S/Mission.java $S/LegacyJson.java $S/Recurrence.java test/MigrationTest.java
+run MigrationTest $S/Mission.java $S/LegacyJson.java $S/Recurrence.java $S/SchedulingPolicy.java $S/DeadlineCheck.java test/MigrationTest.java
 run PotentialTest $S/Potential.java $S/SheetSync.java $S/OutboxPolicy.java test/PotentialTest.java
 run VoiceNotesTest $S/VoiceNotes.java test/VoiceNotesTest.java
 run RecurrenceTest $S/Recurrence.java test/RecurrenceTest.java
 run PostActionTest $S/PostAction.java $S/Recurrence.java test/PostActionTest.java
 run BlockedReasonTest $S/BlockedReason.java $S/OutboxPolicy.java test/BlockedReasonTest.java
 run FcmPayloadTest $S/FcmPayload.java test/FcmPayloadTest.java
+run SchedulingPolicyTest $S/SchedulingPolicy.java test/SchedulingPolicyTest.java
+run SnoozeSlotsTest $S/SnoozeSlots.java test/SnoozeSlotsTest.java
+run RoutineEngineTest $S/RoutineEngine.java test/RoutineEngineTest.java
+run SearchIndexTest $S/SearchIndex.java test/SearchIndexTest.java
+run VoiceSessionTest $S/VoiceSession.java test/VoiceSessionTest.java
+run ApiContractTest $S/ApiContract.java test/ApiContractTest.java
+run DeadlineCheckTest $S/DeadlineCheck.java $S/Mission.java $S/SchedulingPolicy.java $S/Recurrence.java test/DeadlineCheckTest.java
 
 # SheetSync parser check (synthetic CSV, 2 rows: one timed, one
 # no-deadline). Columns are positional: mission_id, title,
@@ -42,15 +49,15 @@ echo "=== SheetSyncTest"
 javac -encoding UTF-8 -d "$OUT/SheetSyncTest" $S/SheetSync.java $S/Potential.java test/SheetSyncTest.java
 java -cp "$OUT/SheetSyncTest" SheetSyncTest /tmp/sheet-sync-test.csv
 
-# v0.7.1 launch-crash regression guard: the Firebase auto-init
+# v0.8 launch-crash regression guard: the Firebase auto-init
 # provider must stay out of the manifest (lazy manual init in
-# FirebaseInit.java instead), the version must be 0.7.1/13, and
+# FirebaseInit.java instead), the version must be 0.8/14, and
 # both FCM entry points must call the lazy init.
 echo "=== LaunchSafetyTest"
-grep -q 'android:versionCode="13"' AndroidManifest.xml \
-  || { echo "FAIL: versionCode is not 13"; exit 1; }
-grep -q 'android:versionName="0.7.1"' AndroidManifest.xml \
-  || { echo "FAIL: versionName is not 0.7.1"; exit 1; }
+grep -q 'android:versionCode="14"' AndroidManifest.xml \
+  || { echo "FAIL: versionCode is not 14"; exit 1; }
+grep -q 'android:versionName="0.8"' AndroidManifest.xml \
+  || { echo "FAIL: versionName is not 0.8"; exit 1; }
 if grep -q 'android:name="com.google.firebase.provider.FirebaseInitProvider"' AndroidManifest.xml; then
   echo "FAIL: FirebaseInitProvider still declared in manifest"; exit 1
 fi

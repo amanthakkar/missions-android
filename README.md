@@ -1,35 +1,59 @@
-# Missions — public snapshot (v0.7.1)
-
-> Open-source snapshot of the Missions Android app, v0.7.1 (versionCode 13).
-> Names, email addresses, server URLs, spreadsheet IDs, tokens and API keys
-> from the developer's private setup have been replaced with placeholders.
-> The vendored Firebase jars in `libs/` are public Google Maven artifacts.
->
-> ## Launch crash — fixed in v0.7.1
-> v0.7 crashed on launch on the developer's phone (the app never opened).
-> Fixed in v0.7.1: the `FirebaseInitProvider` auto-init was removed from the
-> manifest and Firebase is now initialised lazily and guarded
-> (`FirebaseInit.java` — a failure disables push only and can never block
-> launch); `Outbox.flush()` moved off the UI thread (this also fixes the
-> first Worker sync, which never succeeded under v0.7); the v2->v3 database
-> migration is idempotent. User-confirmed Dec 1, 2026: the app opens.
->
-> ## Setup
-> Firebase config is NOT included: add your own `google-services.json` and
-> regenerate `res/values/google-services.xml` (its values are placeholders).
-> Point the app at your own Cloudflare Worker (see `worker/`) via
-> Diagnostics → Set Worker URL, or leave it unset to use the legacy sheet
-> read. Build with `./build.sh` (JDK 17 + Android SDK 34, headless, no
-> Gradle). Run host tests with `./run-tests.sh`.
-
----
-
-# Missions — native Android reminders app (v0.5-m4)
+# Missions — native Android reminders app (v0.8)
 
 Package `com.example.reminders`, label "Missions". Plain Java, zero third-party
 libraries. Built with the manual headless pipeline (javac → d8 → aapt2 →
 zipalign → apksigner), no Gradle, no Maven downloads — the same pattern as
 the PhotosBridge builds of Oct 18, 2026.
+
+## What v0.8 adds — timing model, Mission Control, routines, universal API
+
+One ambitious pass per the v0.8 master brief. Full per-item
+live / UI-only / blocked status in `CHANGELOG.md`; the API contract
+in `docs/API.md`; the KV sequence audit in
+`docs/KV-SEQUENCE-AUDIT.md`.
+
+- **Timing model** (DB v4): separate hard deadline / first reminder /
+  next reminder / opportunity window + schedule mode, effort,
+  contexts. Snoozing never moves the hard deadline and never fails
+  a mission — FAILED is deadline-miss only.
+- **Snooze**: concrete slots (4 PM, 6 PM, tomorrow 8 AM, 11 AM,
+  custom) + relative durations + configurable preferred slots;
+  deadline-crossing snooze warns and needs a second tap.
+- **Blocker flow**: prompt at the 4th snooze (configurable), with
+  free-text / voice reason, recorded as a `blocked` event.
+- **Mission Control homepage**: Home is the default tab — next
+  mission + active Doing session as large cards, later commitments
+  as rows, counts for Anton attention / Watching / Potential.
+- **Radar**: 7-day agenda; hard deadlines red, reminders blue;
+  overload flagged at 4+/day; tap to inspect/reschedule.
+- **Potential parking**: "Remind me later" / "Park until Monday";
+  parked items resurface for triage, never as popups.
+- **Local search** over titles, notes, history, Potential.
+- **Long-form voice**: tap to start, explicit stop, elapsed timer,
+  pause/resume, playback, send; bytes via outbox, kept until
+  Anton's ack. **Transcription is blocked** (no verified Muse
+  audio-ingest route) — the app never fakes a transcript.
+- **Arrival routine**: Play Services geofence (150 m), 10–15 min
+  delay after arrival, dwell + cooldown, history in Profile.
+  **Nightly 9 PM routine**: one popup/day, editable checklist
+  (water bottles, dishwasher, sofa, toilet, clothes, washing
+  machine, balcony, trash), per-item outcomes, history preserved.
+- **Watching/Waiting**: monitors only from the Worker
+  (`GET /monitors`); empty state "No monitors confirmed".
+- **Scheduling policy engine** (§9–§10): deterministic fixed /
+  flexible / context modes; auto-deferral never past a deadline,
+  never a user snooze/failure; reason + undo recorded.
+- **Widgets**: next-mission + mic-shortcut widgets, Quick Settings
+  tile. **Watch: mirrored notifications only** (Done/Snooze
+  actions); a full Wear companion is blocked/unverified.
+- **Universal API** (§6): `POST /api/v1/events` (capability-scoped
+  producer tokens, 60 req/min, idempotent by `event_id`),
+  `POST /voice`, `/monitors` — implemented in `worker/`,
+  mock-verified 60/60, **not yet deployed** (live Worker is v0.7;
+  set `PRODUCER_TOKENS` after deploying).
+- **KV sequence audit: NOT safe under concurrency** — `nextSeq()`
+  has no atomic primitive. Mitigation (recovered/gaps scan) is in;
+  the Durable Object single-writer fix is proposed, not built.
 
 ## What v0.5 M4 adds (over v0.6.1) — authenticated sync + Potential tab
 

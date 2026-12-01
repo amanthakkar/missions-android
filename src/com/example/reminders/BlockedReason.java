@@ -44,13 +44,38 @@ public final class BlockedReason {
     }
 
     /** `blocked` event payload: {"reason":"<code>"} plus the
-     * occurrence id when the blocked occurrence is recurring. */
+     * occurrence id when the blocked occurrence is recurring.
+     * v0.8: free-text detail ("In your own words") and a voice-note
+     * flag ride along — the app never fabricates a smaller step; it
+     * records the ask and Anton answers. */
     public static String payloadJson(String reasonCode, String occurrenceId) {
+        return payloadJson(reasonCode, occurrenceId, null, false, false);
+    }
+
+    /** Full v0.8 payload. `freeText` is the owner's own words
+     * (truncated at 500 chars — the rest stays in the mission
+     * details); `hasVoiceNote` means a voice message is attached
+     * (sent as its own voice event); `smallerStepRequested` means
+     * the owner tapped "Suggest a smaller step". */
+    public static String payloadJson(String reasonCode, String occurrenceId,
+                                     String freeText, boolean hasVoiceNote,
+                                     boolean smallerStepRequested) {
         StringBuilder sb = new StringBuilder("{");
         sb.append(OutboxPolicy.pair("reason",
                 reasonCode == null ? "" : reasonCode));
         if (occurrenceId != null) {
             sb.append(",").append(OutboxPolicy.pair("occurrence_id", occurrenceId));
+        }
+        if (freeText != null && !freeText.trim().isEmpty()) {
+            String t = freeText.trim();
+            if (t.length() > 500) t = t.substring(0, 500);
+            sb.append(",").append(OutboxPolicy.pair("detail", t));
+        }
+        if (hasVoiceNote) {
+            sb.append(",\"has_voice_note\":true");
+        }
+        if (smallerStepRequested) {
+            sb.append(",\"smaller_step_requested\":true");
         }
         sb.append("}");
         return sb.toString();

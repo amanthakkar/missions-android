@@ -78,6 +78,27 @@ public final class WorkerSync {
         return stripTrailingSlash(base) + "/fcm-tokens";
     }
 
+    /** v0.8: POST /voice?event_id=…&mission_id=…&duration_sec=…
+     * (raw audio/3gp bytes, device-token authed). */
+    public static String voiceUrl(String base, String eventId,
+                                  long missionId, long durationSec) {
+        return stripTrailingSlash(base) + "/voice?event_id=" + eventId
+                + "&mission_id=" + missionId
+                + "&duration_sec=" + durationSec;
+    }
+
+    /** v0.8: GET /voice/:event_id (Anton-authed) — not callable
+     * from the app (no Anton token on device); kept for parity
+     * with the Worker contract. */
+    public static String voiceGetUrl(String base, String eventId) {
+        return stripTrailingSlash(base) + "/voice/" + eventId;
+    }
+
+    /** v0.8: GET /monitors (device-token authed). */
+    public static String monitorsUrl(String base) {
+        return stripTrailingSlash(base) + "/monitors";
+    }
+
     private static String stripTrailingSlash(String base) {
         String b = base.trim();
         while (b.endsWith("/")) b = b.substring(0, b.length() - 1);

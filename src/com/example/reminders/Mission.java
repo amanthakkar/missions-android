@@ -2,8 +2,24 @@ package com.example.reminders;
 
 /** A single mission (reminder). Plain data holder, no dependencies.
  *
- * dueMillis == 0 means NO DEADLINE: a list-only mission that never
- * schedules an alarm and never pops up (v0.3). */
+ * v0.8 timing model (§1, §9): four distinct concepts, not one
+ * overloaded dueMillis.
+ *  - hardDeadlineMillis: the final hard deadline (0 = none — never
+ *    invented). Snoozing NEVER moves this; only the owner can.
+ *  - firstReminderMillis: when the mission first surfaces (0 = unset).
+ *  - nextReminderMillis: the next actual reminder time (0 = none).
+ *  - windowStart/WindowEndMillis: optional opportunity window.
+ * dueMillis is the LEGACY mirror of nextReminderMillis, kept so the
+ * Sheet sync, the Worker read-model and pre-v0.8 readers keep
+ * working: every save writes due = nextReminder (or the old due when
+ * there is no reminder), and loads treat a pre-v0.8 row (next=0,
+ * due>0) as nextReminder=due, firstReminder=due.
+ * scheduleMode: "fixed" (never silently move), "flexible" (may move
+ * within approved bounds), "context" (triggered, e.g. on arrival).
+ * estimatedMinutes / effort / contexts feed SchedulingPolicy and
+ * Mission Control picks. lastDoneMillis supports completion-relative
+ * recurrence ("when did I last do this?"). revision increments on
+ * every save — the revision-wins rule for remote state (§6). */
 public class Mission {
     public long id;
     public String title;
@@ -18,9 +34,6 @@ public class Mission {
     public String list;
     /** Free-text note/context (Sheet "notes" column). Shown on the popup. */
     public String details;
-    /** MISSION FAILED stamp: set on the 3rd delay, cleared on Done.
-     * The mission is NEVER deleted while failed. */
-    public boolean failed;
     /** "Doing" mode (v0.4): epoch millis when the "Did you do it?" check
      * fires. 0 = not in Doing mode. Persisted so it survives the app
      * being killed or the phone restarting. */
@@ -51,6 +64,42 @@ public class Mission {
      * Shown on the next popup so the reason is visible, not lost. */
     public String blockedReason;
 
+    // ---- v0.8 timing model (§1, §9) ----
+    /** Final hard deadline, epoch millis. 0 = none. Never moved by
+     * a snooze or by the scheduling policy — only by the owner. */
+    public long hardDeadlineMillis;
+    /** When the mission first surfaces. 0 = unset (same as next). */
+    public long firstReminderMillis;
+    /** The next actual reminder time. 0 = no reminder scheduled. */
+    public long nextReminderMillis;
+    /** Optional opportunity window (flexible tasks). 0 = none. */
+    public long windowStartMillis;
+    public long windowEndMillis;
+    /** Scheduling mode: "fixed" | "flexible" | "context". */
+    public String scheduleMode;
+    /** Estimated effort in minutes. 0 = unknown. */
+    public int estimatedMinutes;
+    /** Effort: "low" | "medium" | "high" | null. */
+    public String effort;
+    /** Allowed contexts, comma-separated ("home,work"). Empty = any. */
+    public String contexts;
+    /** When the mission was last completed (completion-relative
+     * recurrence, §1). 0 = never. */
+    public long lastDoneMillis;
+    /** Automatic (policy) deferrals on the current occurrence.
+     * Never counted as a user snooze/failure (§9). */
+    public int autoDeferCount;
+    /** Increments on every save — revision-wins for remote state. */
+    public long revision;
+    /** Doing session paused (v0.8): the check alarm is cancelled
+     * but the session can resume. */
+    public boolean doingPaused;
+    /** MISSION FAILED stamp: set when a hard deadline passes
+     * uncompleted (v0.8; the old 3-snooze fail rule is retired —
+     * snoozing never fails a mission anymore, §1). The mission is
+     * NEVER deleted while failed. */
+    public boolean failed;
+
     public Mission(long id, String title, long dueMillis) {
         this.id = id;
         this.title = title;
@@ -69,6 +118,22 @@ public class Mission {
         this.occurrenceIndex = 0;
         this.failedStreak = 0;
         this.blockedReason = null;
+        // v0.8 timing model: a legacy constructor call carries the
+        // old single due time — it is both the first and the next
+        // reminder. No hard deadline is invented (§1).
+        this.hardDeadlineMillis = 0;
+        this.firstReminderMillis = dueMillis;
+        this.nextReminderMillis = dueMillis;
+        this.windowStartMillis = 0;
+        this.windowEndMillis = 0;
+        this.scheduleMode = SchedulingPolicy.MODE_FLEXIBLE;
+        this.estimatedMinutes = 0;
+        this.effort = null;
+        this.contexts = "";
+        this.lastDoneMillis = 0;
+        this.autoDeferCount = 0;
+        this.revision = 1;
+        this.doingPaused = false;
     }
 
     public boolean isFromSheet() {
@@ -77,7 +142,36 @@ public class Mission {
 
     /** True when this mission has no due time: list-only, never pops up. */
     public boolean hasNoDeadline() {
-        return dueMillis <= 0;
+        return effectiveReminderMillis() <= 0;
+    }
+
+    /** The reminder time the alarm/sort/list actually use: the v0.8
+     * next-reminder field, falling back to the legacy due for
+     * pre-v0.8 rows that were never migrated. */
+    public long effectiveReminderMillis() {
+        if (nextReminderMillis > 0) return nextReminderMillis;
+        return dueMillis;
+    }
+
+    /** True when a hard deadline exists. */
+    public boolean hasHardDeadline() {
+        return hardDeadlineMillis > 0;
+    }
+
+    /** True when the mission is scheduled in a mode the policy may
+     * move (flexible). Fixed and context-triggered missions are
+     * never auto-moved (§9). */
+    public boolean isFlexible() {
+        return SchedulingPolicy.MODE_FLEXIBLE.equals(scheduleMode);
+    }
+
+    /** Keep the legacy `due` column in sync with the next reminder:
+     * every mutation path should call this before saving, so
+     * pre-v0.8 readers (Sheet sync, Worker read-model) keep seeing
+     * the current reminder time. */
+    public void syncLegacyDue() {
+        long next = nextReminderMillis > 0 ? nextReminderMillis : dueMillis;
+        dueMillis = next;
     }
 
     /** True when this mission carries a usable recurrence rule. */

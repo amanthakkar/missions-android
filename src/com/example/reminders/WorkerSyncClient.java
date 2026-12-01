@@ -200,7 +200,9 @@ public final class WorkerSyncClient {
         return true;
     }
 
-    /** One row of the Worker's derived /missions read-model. */
+    /** One row of the Worker's derived /missions read-model.
+     * v0.8: the read-model carries the new timing fields; `due`
+     * stays the next reminder for backward compatibility. */
     public static final class WorkerMission {
         public String missionId;
         public String title;
@@ -208,6 +210,14 @@ public final class WorkerSyncClient {
         public String list;
         public String notes;
         public String status;
+        public long hardDeadlineMillis;
+        public long firstReminderMillis;
+        public long nextReminderMillis;
+        public long windowStartMillis;
+        public long windowEndMillis;
+        public String scheduleMode;
+        public int estimatedMinutes;
+        public String effort;
     }
 
     /** GET /missions, parsed into WorkerMission rows. Only rows
@@ -235,6 +245,20 @@ public final class WorkerSyncClient {
                 wm.status = status;
                 Long due = longField(obj, "due");
                 wm.dueMillis = due == null ? 0 : due.longValue();
+                Long hd = longField(obj, "hard_deadline_at");
+                wm.hardDeadlineMillis = hd == null ? 0 : hd.longValue();
+                Long fr = longField(obj, "first_reminder_at");
+                wm.firstReminderMillis = fr == null ? 0 : fr.longValue();
+                Long nr = longField(obj, "next_reminder_at");
+                wm.nextReminderMillis = nr == null ? 0 : nr.longValue();
+                Long ws = longField(obj, "window_start");
+                wm.windowStartMillis = ws == null ? 0 : ws.longValue();
+                Long we = longField(obj, "window_end");
+                wm.windowEndMillis = we == null ? 0 : we.longValue();
+                wm.scheduleMode = stringField(obj, "schedule_mode");
+                Long em = longField(obj, "estimated_minutes");
+                wm.estimatedMinutes = em == null ? 0 : em.intValue();
+                wm.effort = stringField(obj, "effort");
                 if (wm.missionId == null || wm.title == null) continue;
                 out.add(wm);
             }
@@ -242,6 +266,89 @@ public final class WorkerSyncClient {
             Log.w(TAG, "pullMissions failed: " + e);
         }
         return out;
+    }
+
+    /** GET /monitors — the Watching view's source of truth. Rows
+     * arrive only from Anton (the Worker only serves what he
+     * published). Returns an empty list when the Worker is not
+     * live or the call fails; never throws. */
+    public static List<MonitorStore.Monitor> pullMonitors(Context ctx) {
+        List<MonitorStore.Monitor> out = new java.util.ArrayList<MonitorStore.Monitor>();
+        if (!isLive(ctx)) return out;
+        try {
+            String json = get(ctx, WorkerSync.monitorsUrl(getWorkerUrl(ctx)));
+            int arr = json.indexOf("\"monitors\"");
+            if (arr < 0) return out;
+            int open = json.indexOf('[', arr);
+            int close = open < 0 ? -1 : json.lastIndexOf(']');
+            if (open < 0 || close < 0 || close <= open) return out;
+            String body = json.substring(open + 1, close);
+            for (String obj : splitObjects(body)) {
+                MonitorStore.Monitor mon = new MonitorStore.Monitor();
+                mon.id = stringField(obj, "id");
+                mon.title = stringField(obj, "title");
+                mon.expectedOutcome = stringField(obj, "expected_outcome");
+                Long nc = longField(obj, "next_check");
+                mon.nextCheckMillis = nc == null ? 0 : nc.longValue();
+                Long ed = longField(obj, "external_deadline");
+                mon.externalDeadlineMillis = ed == null ? 0 : ed.longValue();
+                mon.lastStatus = stringField(obj, "last_status");
+                Long lv = longField(obj, "last_verified_at");
+                mon.lastVerifiedMillis = lv == null ? 0 : lv.longValue();
+                mon.source = stringField(obj, "source");
+                mon.updatedAtMillis = System.currentTimeMillis();
+                if (mon.id == null || mon.title == null) continue;
+                out.add(mon);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "pullMonitors failed: " + e);
+        }
+        return out;
+    }
+
+    /** Upload a recorded voice note as raw bytes to POST /voice
+     * (v0.8 §5). The event_id is the idempotency key: a retry with
+     * the same event_id never creates a second voice row. Returns
+     * true when the Worker accepted the bytes (HTTP 2xx). The
+     * local file is NOT deleted here — VoiceNotes deletes it only
+     * after Anton's ack arrives via /sync (delete-on-ack). */
+    public static boolean uploadVoice(Context ctx, String eventId,
+                                      long missionId, long durationSec,
+                                      byte[] audioBytes) {
+        if (!isLive(ctx) || eventId == null || audioBytes == null
+                || audioBytes.length == 0) return false;
+        try {
+            String url = WorkerSync.voiceUrl(getWorkerUrl(ctx), eventId,
+                    missionId, durationSec);
+            HttpURLConnection conn = (HttpURLConnection)
+                    new URL(url).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(30000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "audio/3gp");
+            conn.setRequestProperty("Authorization",
+                    "Bearer " + getOrCreateDeviceToken(ctx));
+            conn.setFixedLengthStreamingMode(audioBytes.length);
+            OutputStream os = conn.getOutputStream();
+            try {
+                os.write(audioBytes);
+            } finally {
+                os.close();
+            }
+            int code = conn.getResponseCode();
+            String resp = readBody(conn);
+            if (code < 200 || code >= 300) {
+                Log.w(TAG, "uploadVoice HTTP " + code + ": " + resp);
+                return false;
+            }
+            Log.i(TAG, "uploadVoice ok: " + eventId + " (" + audioBytes.length
+                    + " bytes, " + durationSec + "s)");
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "uploadVoice failed: " + e);
+            return false;
+        }
     }
 
     /** Pull the Worker's derived Potential read-model and seed the

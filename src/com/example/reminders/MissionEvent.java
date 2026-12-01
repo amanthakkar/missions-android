@@ -18,7 +18,7 @@ public class MissionEvent {
      * doing_started, doing_extended, doing_stopped, deferred, fired,
      * displayed. */
     public String type;
-    /** user / anton / system / sheet-edit. */
+    /** aman / anton / system / sheet-edit. */
     public String actor;
     /** Client wall-clock time of the tap. */
     public long clientTime;

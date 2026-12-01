@@ -23,6 +23,16 @@ public class AlarmScheduler {
     public static final String EXTRA_DOING_CHECK = "doing_check";
     /** Intent extra: this alarm is an emergency-defer re-fire (v0.5 M2). */
     public static final String EXTRA_DEFER = "defer";
+    /** Intent extra: this alarm fires a home routine (v0.8 §3). */
+    public static final String EXTRA_ROUTINE = "routine";
+    /** Intent extra: routine kind ("arrival" / "night"). */
+    public static final String EXTRA_ROUTINE_KIND = "routine_kind";
+    /** Intent extra: routine row id (for night routines; arrival
+     * routines create their row on fire). */
+    public static final String EXTRA_ROUTINE_ID = "routine_id";
+
+    /** Night-routine daily alarm request code (fixed, one alarm). */
+    private static final int NIGHT_ROUTINE_REQUEST = 900_001;
 
     /** Doing-check alarms use a different PendingIntent request code from
      * due alarms so the two never cancel each other. Mission ids are
@@ -60,15 +70,19 @@ public class AlarmScheduler {
     }
 
     public static void schedule(Context ctx, Mission m) {
-        // No-deadline missions (v0.3) never schedule an alarm.
-        if (m.dueMillis <= 0) return;
+        // No-reminder missions (v0.3) never schedule an alarm.
+        // v0.8: the alarm fires at the effective reminder (next
+        // reminder when set, else the legacy due) — never at the
+        // hard deadline unless the reminder is the deadline itself.
+        long when = m.effectiveReminderMillis();
+        if (when <= 0) return;
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
         Intent intent = new Intent(ctx, AlarmReceiver.class);
         intent.putExtra(EXTRA_MISSION_ID, m.id);
         PendingIntent pi = PendingIntent.getBroadcast(ctx, (int) m.id, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        setAlarm(am, m.dueMillis, pi);
+        setAlarm(am, when, pi);
     }
 
     public static void cancel(Context ctx, long missionId) {
@@ -128,5 +142,67 @@ public class AlarmScheduler {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         am.cancel(pi);
         pi.cancel();
+    }
+
+    // ---------------- home routines (v0.8 §3) ----------------
+
+    /** Schedule the nightly routine alarm (one daily alarm; the
+     * receiver re-schedules itself for the next day, and dedupes
+     * by calendar day so a reboot or a late fire never double-pops).
+     * WhenMillis is an absolute wall-clock time. */
+    public static void scheduleNightRoutine(Context ctx, long whenMillis) {
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        Intent intent = new Intent(ctx, RoutineReceiver.class);
+        intent.putExtra(EXTRA_ROUTINE_KIND, RoutineStore.KIND_NIGHT);
+        PendingIntent pi = PendingIntent.getBroadcast(ctx,
+                NIGHT_ROUTINE_REQUEST, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        setAlarm(am, whenMillis, pi);
+    }
+
+    public static void cancelNightRoutine(Context ctx) {
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        Intent intent = new Intent(ctx, RoutineReceiver.class);
+        PendingIntent pi = PendingIntent.getBroadcast(ctx,
+                NIGHT_ROUTINE_REQUEST, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        am.cancel(pi);
+        pi.cancel();
+    }
+
+    /** One-shot arrival check (v0.8 §3): fires entry + delay after
+     * a home-geofence ENTER. The receiver re-checks dwell +
+     * cooldown before popping anything. */
+    private static final int ARRIVAL_CHECK_REQUEST = 900_002;
+
+    public static void scheduleArrivalCheck(Context ctx, long whenMillis) {
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        Intent intent = new Intent(ctx, RoutineReceiver.class);
+        intent.putExtra(EXTRA_ROUTINE_KIND, RoutineStore.KIND_ARRIVAL);
+        PendingIntent pi = PendingIntent.getBroadcast(ctx,
+                ARRIVAL_CHECK_REQUEST, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        setAlarm(am, whenMillis, pi);
+    }
+
+    public static void cancelArrivalCheck(Context ctx) {
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        Intent intent = new Intent(ctx, RoutineReceiver.class);
+        PendingIntent pi = PendingIntent.getBroadcast(ctx,
+                ARRIVAL_CHECK_REQUEST, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        am.cancel(pi);
+        pi.cancel();
+    }
+
+    /** Next 9 PM local time (tonight if it has not passed, else
+     * tomorrow) — the default nightly routine time. Pure math, no
+     * Android state. */
+    public static long nextNightRunMillis(long nowMillis) {
+        return RoutineEngine.nextNightRun(nowMillis);
     }
 }

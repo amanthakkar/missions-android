@@ -81,6 +81,27 @@ public class PotentialStore {
         return filterByState(state);
     }
 
+    /** Resurface parked potentials whose park time has passed
+     * (v0.8 §2): parked → pending, recorded as
+     * "potential_resurfaced". Runs on app open; never a popup.
+     * Returns how many resurfaced. */
+    public int resurfaceDue() {
+        int n = 0;
+        long now = System.currentTimeMillis();
+        for (Potential p : loadByState(Potential.STATE_PARKED)) {
+            if (!p.isParkDue(now)) continue;
+            p.applyResurface();
+            save(p);
+            Outbox.record(appCtx, 0, "potential_resurfaced", "aman",
+                    OutboxPolicy.pair("potential_id", p.potentialId));
+            n++;
+        }
+        if (n > 0) {
+            Log.i(TAG, "resurfaced " + n + " parked potential(s)");
+        }
+        return n;
+    }
+
     public int countPending() {
         try {
             SQLiteDatabase db = helper.getReadableDatabase();
@@ -200,6 +221,7 @@ public class PotentialStore {
         v.put("state", p.state);
         v.put("revision", p.revision);
         v.put("created_at", p.createdAt);
+        v.put("parked_until", p.parkedUntilMillis);
         return v;
     }
 
@@ -216,6 +238,10 @@ public class PotentialStore {
         p.state = c.getString(c.getColumnIndexOrThrow("state"));
         p.revision = c.getLong(c.getColumnIndexOrThrow("revision"));
         p.createdAt = c.getLong(c.getColumnIndexOrThrow("created_at"));
+        // v0.8 column: absent on a pre-v0.8 database — read
+        // defensively (0 = not parked).
+        int parkedIdx = c.getColumnIndex("parked_until");
+        p.parkedUntilMillis = parkedIdx < 0 ? 0 : c.getLong(parkedIdx);
         return p;
     }
 }

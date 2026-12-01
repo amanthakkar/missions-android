@@ -1,3 +1,4 @@
+import com.example.reminders.DeadlineCheck;
 import com.example.reminders.LegacyJson;
 import com.example.reminders.Mission;
 
@@ -127,6 +128,41 @@ public class MigrationTest {
         check("recurring mission reports its occurrence id",
                 rback.size() == 1
                 && "10:1795921200000".equals(rback.get(0).occurrenceId()));
+
+        // 8. v0.8 timing model: the legacy constructor maps due ->
+        // next/first reminder and NEVER invents a hard deadline
+        // (brief §1: a deadline is only ever set explicitly).
+        Mission legacy = new Mission(11, "Old mission", 1795921200000L);
+        check("legacy due maps to next reminder",
+                legacy.nextReminderMillis == 1795921200000L);
+        check("legacy due maps to first reminder",
+                legacy.firstReminderMillis == 1795921200000L);
+        check("no hard deadline invented for legacy rows",
+                legacy.hardDeadlineMillis == 0);
+        check("legacy row has no deadline to miss",
+                !legacy.hasHardDeadline());
+        check("legacy row is flexible by default",
+                legacy.isFlexible());
+        check("effective reminder falls back to legacy due",
+                legacy.effectiveReminderMillis() == 1795921200000L);
+
+        // 9. syncLegacyDue keeps `due` mirroring nextReminder on
+        // every save (the sheet + legacy readers see one time).
+        Mission m2 = new Mission(12, "Timed", 1795921200000L);
+        m2.nextReminderMillis = 1795924800000L; // moved later
+        m2.syncLegacyDue();
+        check("syncLegacyDue mirrors nextReminder into due",
+                m2.dueMillis == 1795924800000L);
+        check("effective reminder follows the moved nextReminder",
+                m2.effectiveReminderMillis() == 1795924800000L);
+        // Hard deadline never moves with a snooze.
+        m2.hardDeadlineMillis = 1795928400000L;
+        m2.nextReminderMillis = 1795932000000L; // snoozed past it
+        m2.syncLegacyDue();
+        check("snoozing never moves the hard deadline",
+                m2.hardDeadlineMillis == 1795928400000L);
+        check("deadline crossing is detectable, not hidden",
+                DeadlineCheck.isDeadlineMissed(m2, 1795932000000L));
 
         System.out.println(failures == 0 ? "ALL PASS" : failures + " FAILURES");
         if (failures > 0) System.exit(1);

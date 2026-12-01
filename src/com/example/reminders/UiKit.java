@@ -35,6 +35,48 @@ public class UiKit {
     public static final int BORDER = 0xFFC9CED6;      // light grey border
     public static final int BLACK = 0xFF000000;
 
+    // ---- dark palette (v0.8 §7) ----
+    public static final int DARK_BG = 0xFF12141A;
+    public static final int DARK_SURFACE = 0xFF1E212B;
+    public static final int DARK_INK = 0xFFEDEFF3;
+    public static final int DARK_MUTED = 0xFF9AA3B2;
+    public static final int DARK_BORDER = 0xFF343945;
+    public static final int DARK_PALE_BLUE = 0xFF22304D;
+
+    /** True when the system is in dark mode. */
+    public static boolean isDark(Context ctx) {
+        int mode = ctx.getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        return mode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    /** Context-aware tokens — new v0.8 views use these; legacy
+     * views still use the light constants above (full migration is
+     * tracked in the changelog as partial). */
+    public static int bg(Context ctx) {
+        return isDark(ctx) ? DARK_BG : BG;
+    }
+
+    public static int surface(Context ctx) {
+        return isDark(ctx) ? DARK_SURFACE : SURFACE;
+    }
+
+    public static int ink(Context ctx) {
+        return isDark(ctx) ? DARK_INK : INK;
+    }
+
+    public static int muted(Context ctx) {
+        return isDark(ctx) ? DARK_MUTED : MUTED;
+    }
+
+    public static int border(Context ctx) {
+        return isDark(ctx) ? DARK_BORDER : BORDER;
+    }
+
+    public static int paleBlue(Context ctx) {
+        return isDark(ctx) ? DARK_PALE_BLUE : PALE_BLUE;
+    }
+
     // ---- GTA display font (v0.5 M3, audit gap 1) ----
     // Anton (SIL OFL, Google Fonts) — a condensed heavy display face
     // close to the mockup's GTA-style lettering — bundled as an asset

@@ -1,29 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Missions v0.7.1 — v0.7 + launch-crash fix: Firebase is
-     initialised LAZILY (FirebaseInit.java, background thread)
-     instead of by the FirebaseInitProvider at process start —
-     v0.7 crashed on launch and never opened, and the provider
-     was the only new code that ran before the first frame.
-     Everything else is v0.7: replay fix (close after
-     Done/Snooze), recurrence engine + Skip, blocked-mission path,
-     FCM push (app side), Potential tab, Worker relay client,
-     migration-safe CSV retirement, swipe rows + undo, 4 round icon
-     buttons, SQLite/outbox, exact alarms, boot recovery, FIFO queue,
-     lock-screen "Mission pending" notification, Doing 5-min loop,
-     voice button + feedback, delete-on-ack for audio files.
-     Firebase components are the manual manifest-merge of the
-     vendored AARs (libs/): the FirebaseInstanceIdReceiver, the
-     base FirebaseMessagingService (priority -500) + .FcmService
-     (default priority, wins), one ComponentDiscoveryService
-     carrying every registrar, the datatransport scheduler
-     service/receiver, and GoogleApiActivity. NO FirebaseInitProvider
-     (deliberate, v0.7.1 — see FirebaseInit.java).
-     Permissions: the v0.6 eight, plus WAKE_LOCK and
-     com.google.android.c2dm.permission.RECEIVE (FCM). -->
+<!-- Missions v0.8 — timing model (hard deadline / first & next
+     reminder / opportunity window), concrete snooze slots,
+     4-snooze blocker flow, Mission Control home, 7-day Radar,
+     Potential parking, local search, long-form voice (bytes to
+     POST /voice, transcription blocked), arrival + nightly home
+     routines (Play services geofence, vendored), Watching view,
+     scheduling policy engine, widgets + Quick Settings tile,
+     universal API + KV sequence audit (see docs/API.md,
+     docs/KV-SEQUENCE-AUDIT.md). Firebase stays LAZY (v0.7.1) —
+     NO FirebaseInitProvider at process start, on purpose.
+     Permissions: the v0.7.1 set, plus fine/coarse/background
+     location (geofence; requested at runtime only when the
+     arrival routine is enabled). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.reminders"
-    android:versionCode="13"
-    android:versionName="0.7.1">
+    android:versionCode="14"
+    android:versionName="0.8">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -35,6 +27,9 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="com.google.android.c2dm.permission.RECEIVE" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -81,6 +76,51 @@
         <receiver
             android:name=".AlarmReceiver"
             android:exported="false" />
+
+        <!-- v0.8: home routines + notification actions. -->
+        <receiver
+            android:name=".GeofenceReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".RoutineReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".NotificationActionReceiver"
+            android:exported="false" />
+
+        <!-- v0.8 §4 widgets: next mission + mic shortcut. -->
+        <receiver
+            android:name=".NextMissionWidgetProvider"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_next_mission" />
+        </receiver>
+        <receiver
+            android:name=".MicWidgetProvider"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_mic" />
+        </receiver>
+
+        <!-- v0.8 §4 Quick Settings tile: mic shortcut. -->
+        <service
+            android:name=".MissionTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_btn_speak_now"
+            android:label="Missions mic"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <!-- Boot / update / clock-change recovery (v0.5 M2): re-arms
              every alarm from the store. Never launches an activity. -->

@@ -10,13 +10,17 @@ import android.util.Log;
  * SQLite store (v0.5 M3). Replaces the hand-rolled JSON file that
  * could lose every mission from one bad byte (risk R2).
  *
- * Database: missions.db, version 3 (v0.7 adds recurrence).
+ * Database: missions.db, version 4 (v0.8 adds the timing model,
+ * routines and monitors).
  * - missions: one row per mission (all Mission fields; id is the
  *   same long id the JSON store used, so migration is 1:1).
  * - events: the offline outbox (§4.3) — every local mutation writes
  *   its event here first, then applies locally.
  * - potentials: the Potential inbox (§4.5) — one row per candidate
  *   mission, deduped by source_ref.
+ * - routines / routine_items: home routines (§3) — one row per
+ *   occurrence + one row per checklist-item outcome.
+ * - monitors: the Watching view (§2) — rows arrive only from Anton.
  * - meta: key/value flags — json_migrated, migrated_count, and any
  *   migration error, so Diagnostics can report the migration state.
  *
@@ -27,12 +31,15 @@ import android.util.Log;
 public class MissionDbHelper extends SQLiteOpenHelper {
     private static final String TAG = "MissionDb";
     private static final String DB_NAME = "missions.db";
-    private static final int DB_VERSION = 3;
+    private static final int DB_VERSION = 4;
 
     static final String T_MISSIONS = "missions";
     static final String T_EVENTS = "events";
     static final String T_META = "meta";
     static final String T_POTENTIALS = "potentials";
+    static final String T_ROUTINES = "routines";
+    static final String T_ROUTINE_ITEMS = "routine_items";
+    static final String T_MONITORS = "monitors";
 
     static final String META_MIGRATED = "json_migrated";
     static final String META_MIGRATED_COUNT = "migrated_count";
@@ -70,7 +77,20 @@ public class MissionDbHelper extends SQLiteOpenHelper {
                 + "occurrence_start INTEGER NOT NULL DEFAULT 0, "
                 + "occurrence_index INTEGER NOT NULL DEFAULT 0, "
                 + "failed_streak INTEGER NOT NULL DEFAULT 0, "
-                + "blocked_reason TEXT)");
+                + "blocked_reason TEXT, "
+                + "hard_deadline INTEGER NOT NULL DEFAULT 0, "
+                + "first_reminder INTEGER NOT NULL DEFAULT 0, "
+                + "next_reminder INTEGER NOT NULL DEFAULT 0, "
+                + "window_start INTEGER NOT NULL DEFAULT 0, "
+                + "window_end INTEGER NOT NULL DEFAULT 0, "
+                + "schedule_mode TEXT, "
+                + "est_minutes INTEGER NOT NULL DEFAULT 0, "
+                + "effort TEXT, "
+                + "contexts TEXT, "
+                + "last_done INTEGER NOT NULL DEFAULT 0, "
+                + "auto_defers INTEGER NOT NULL DEFAULT 0, "
+                + "revision INTEGER NOT NULL DEFAULT 1, "
+                + "doing_paused INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE INDEX idx_missions_sheet ON "
                 + T_MISSIONS + "(sheet_id)");
         db.execSQL("CREATE TABLE " + T_EVENTS + " ("
@@ -101,9 +121,39 @@ public class MissionDbHelper extends SQLiteOpenHelper {
                 + "source_ref TEXT NOT NULL UNIQUE, "
                 + "state TEXT NOT NULL DEFAULT 'pending', "
                 + "revision INTEGER NOT NULL DEFAULT 1, "
-                + "created_at INTEGER NOT NULL)");
+                + "created_at INTEGER NOT NULL, "
+                + "parked_until INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE INDEX idx_potentials_state ON "
                 + T_POTENTIALS + "(state)");
+        db.execSQL("CREATE TABLE " + T_ROUTINES + " ("
+                + "id TEXT PRIMARY KEY, "
+                + "kind TEXT NOT NULL, "
+                + "title TEXT, "
+                + "trigger TEXT, "
+                + "state TEXT NOT NULL DEFAULT 'pending', "
+                + "created_at INTEGER NOT NULL, "
+                + "fired_at INTEGER NOT NULL DEFAULT 0, "
+                + "suppressed_reason TEXT)");
+        db.execSQL("CREATE INDEX idx_routines_kind ON "
+                + T_ROUTINES + "(kind, created_at)");
+        db.execSQL("CREATE TABLE " + T_ROUTINE_ITEMS + " ("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                + "routine_id TEXT NOT NULL, "
+                + "label TEXT NOT NULL, "
+                + "outcome TEXT NOT NULL DEFAULT 'pending', "
+                + "done_at INTEGER NOT NULL DEFAULT 0)");
+        db.execSQL("CREATE INDEX idx_routine_items_routine ON "
+                + T_ROUTINE_ITEMS + "(routine_id)");
+        db.execSQL("CREATE TABLE " + T_MONITORS + " ("
+                + "id TEXT PRIMARY KEY, "
+                + "title TEXT NOT NULL, "
+                + "expected_outcome TEXT, "
+                + "next_check INTEGER NOT NULL DEFAULT 0, "
+                + "external_deadline INTEGER NOT NULL DEFAULT 0, "
+                + "last_status TEXT, "
+                + "last_verified INTEGER NOT NULL DEFAULT 0, "
+                + "source TEXT, "
+                + "updated_at INTEGER NOT NULL DEFAULT 0)");
     }
 
     @Override
@@ -144,6 +194,71 @@ public class MissionDbHelper extends SQLiteOpenHelper {
                     "INTEGER NOT NULL DEFAULT 0");
             addColumnIfMissing(db, T_MISSIONS, "blocked_reason", "TEXT");
             Log.i(TAG, "onUpgrade 2 -> 3: recurrence columns added");
+        }
+        // v3 -> v4 (v0.8): the timing model (§1, §9) — hard deadline /
+        // first reminder / next reminder / opportunity window / mode /
+        // effort / contexts / last-done / auto-defers / revision /
+        // doing-paused — plus the routines + monitors tables and the
+        // potentials parked_until column. Non-destructive: existing
+        // rows keep their legacy `due` value; MissionStore maps it
+        // onto next/first reminder on read, and never invents a hard
+        // deadline (hard_deadline defaults to 0).
+        if (oldVersion < 4) {
+            addColumnIfMissing(db, T_MISSIONS, "hard_deadline",
+                    "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(db, T_MISSIONS, "first_reminder",
+                    "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(db, T_MISSIONS, "next_reminder",
+                    "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(db, T_MISSIONS, "window_start",
+                    "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(db, T_MISSIONS, "window_end",
+                    "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(db, T_MISSIONS, "schedule_mode", "TEXT");
+            addColumnIfMissing(db, T_MISSIONS, "est_minutes",
+                    "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(db, T_MISSIONS, "effort", "TEXT");
+            addColumnIfMissing(db, T_MISSIONS, "contexts", "TEXT");
+            addColumnIfMissing(db, T_MISSIONS, "last_done",
+                    "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(db, T_MISSIONS, "auto_defers",
+                    "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(db, T_MISSIONS, "revision",
+                    "INTEGER NOT NULL DEFAULT 1");
+            addColumnIfMissing(db, T_MISSIONS, "doing_paused",
+                    "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(db, T_POTENTIALS, "parked_until",
+                    "INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("CREATE TABLE IF NOT EXISTS " + T_ROUTINES + " ("
+                    + "id TEXT PRIMARY KEY, "
+                    + "kind TEXT NOT NULL, "
+                    + "title TEXT, "
+                    + "trigger TEXT, "
+                    + "state TEXT NOT NULL DEFAULT 'pending', "
+                    + "created_at INTEGER NOT NULL, "
+                    + "fired_at INTEGER NOT NULL DEFAULT 0, "
+                    + "suppressed_reason TEXT)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_routines_kind ON "
+                    + T_ROUTINES + "(kind, created_at)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS " + T_ROUTINE_ITEMS + " ("
+                    + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    + "routine_id TEXT NOT NULL, "
+                    + "label TEXT NOT NULL, "
+                    + "outcome TEXT NOT NULL DEFAULT 'pending', "
+                    + "done_at INTEGER NOT NULL DEFAULT 0)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_routine_items_routine ON "
+                    + T_ROUTINE_ITEMS + "(routine_id)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS " + T_MONITORS + " ("
+                    + "id TEXT PRIMARY KEY, "
+                    + "title TEXT NOT NULL, "
+                    + "expected_outcome TEXT, "
+                    + "next_check INTEGER NOT NULL DEFAULT 0, "
+                    + "external_deadline INTEGER NOT NULL DEFAULT 0, "
+                    + "last_status TEXT, "
+                    + "last_verified INTEGER NOT NULL DEFAULT 0, "
+                    + "source TEXT, "
+                    + "updated_at INTEGER NOT NULL DEFAULT 0)");
+            Log.i(TAG, "onUpgrade 3 -> 4: timing columns + routines/monitors added");
         }
     }
 

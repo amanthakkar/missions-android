@@ -17,17 +17,23 @@ import java.util.Locale;
  * is host-testable (test/PotentialTest.java). Persistence lives in
  * PotentialStore (SQLite, MissionDbHelper schema v2).
  *
- * States: pending / converted / dismissed-done / dismissed-not-doing.
- * Dismissed items stay viewable under a filter and restorable
- * (potential_restored). A dismissed sourceRef is NEVER re-proposed
- * on re-seed (R13) — PotentialStore.seed() refuses to insert a row
- * whose sourceRef already exists in ANY state.
+ * States: pending / converted / dismissed-done / dismissed-not-doing
+ * / parked (v0.8 §2). Parked items are out of the triage list until
+ * their parked_until passes, then they resurface to pending on app
+ * open (never as a popup). Dismissed items stay viewable under a
+ * filter and restorable (potential_restored). A dismissed sourceRef
+ * is NEVER re-proposed on re-seed (R13) — PotentialStore.seed()
+ * refuses to insert a row whose sourceRef already exists in ANY
+ * state.
  */
 public class Potential {
     public static final String STATE_PENDING = "pending";
     public static final String STATE_CONVERTED = "converted";
     public static final String STATE_DISMISSED_DONE = "dismissed-done";
     public static final String STATE_DISMISSED_NOT_DOING = "dismissed-not-doing";
+    /** v0.8 §2: parked until parked_until, then resurfaces to
+     * pending. Never a popup. */
+    public static final String STATE_PARKED = "parked";
 
     /** Delete reasons (Q12): two explicit outcomes, never one
      * ambiguous button. Swipe right = already-done, left = not-doing. */
@@ -56,6 +62,9 @@ public class Potential {
     public String state;
     public long revision;
     public long createdAt;
+    /** v0.8 §2: park-until time (0 = not parked). When it passes,
+     * the item resurfaces to pending on app open. */
+    public long parkedUntilMillis;
 
     public Potential() {
         state = STATE_PENDING;
@@ -64,6 +73,12 @@ public class Potential {
     }
 
     public boolean isPending() { return STATE_PENDING.equals(state); }
+    public boolean isParked() { return STATE_PARKED.equals(state); }
+    /** True when a parked item's time has come (resurface on open). */
+    public boolean isParkDue(long nowMillis) {
+        return STATE_PARKED.equals(state) && parkedUntilMillis > 0
+                && parkedUntilMillis <= nowMillis;
+    }
     public boolean isDismissed() {
         return STATE_DISMISSED_DONE.equals(state)
                 || STATE_DISMISSED_NOT_DOING.equals(state);
@@ -99,6 +114,22 @@ public class Potential {
         state = STATE_CONVERTED;
         revision++;
         return "potential_converted";
+    }
+
+    /** Apply a park until `untilMillis`: returns the event type. */
+    public String applyPark(long untilMillis) {
+        state = STATE_PARKED;
+        parkedUntilMillis = untilMillis;
+        revision++;
+        return "potential_parked";
+    }
+
+    /** Apply a resurface (park time passed): returns the event type. */
+    public String applyResurface() {
+        state = STATE_PENDING;
+        parkedUntilMillis = 0;
+        revision++;
+        return "potential_resurfaced";
     }
 
     /**

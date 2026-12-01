@@ -55,6 +55,8 @@ import android.widget.Toast;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -76,9 +78,15 @@ public class MainActivity extends Activity {
     private static final String KEY_REMOVED = "removed_sheet_ids";
 
     private static final int TAB_LISTS = 0;
-    private static final int TAB_CALENDAR = 1;
+    private static final int TAB_RADAR = 1;
     private static final int TAB_PROFILE = 2;
     private static final int TAB_POTENTIAL = 3;
+    /** v0.8: Mission Control is the default tab. */
+    private static final int TAB_HOME = 4;
+
+    /** Intent extra (v0.8 §4): the mic widget opens the composer
+     * straight into voice capture. */
+    public static final String EXTRA_START_VOICE = "start_voice";
 
     private static final String[] STANDARD_LISTS = {
             "Personal", "Home", "Travel", "Shared"};
@@ -99,8 +107,10 @@ public class MainActivity extends Activity {
     private LinearLayout content;
     private TextView syncStatus;
     private LinearLayout tabBar;
-    private int currentTab = TAB_LISTS;
+    private int currentTab = TAB_HOME;
     private String filter = "All";
+    /** v0.8 Home: the selected "What should I do now?" lane. */
+    private String homePick = "Quick wins";
 
     // Swipe-undo bar (v0.6): shown after a swipe-right Done, with the
     // mission to reopen if the user taps UNDO. One bar at a time.
@@ -127,6 +137,11 @@ public class MainActivity extends Activity {
     private static final int VOICE_RECORDING = 2;
     private int voiceCaptureMode = VOICE_IDLE;
     private long voiceCaptureStartMillis;
+    /** v0.8 long-form: accumulated seconds across pauses, and
+     * whether the recorder is currently paused. The timer uses
+     * VoiceSession.elapsedSeconds so pauses never count. */
+    private long voiceAccumulatedSec;
+    private boolean voicePaused;
     private Sheet voiceSheet;
     private TextView voiceTimerText;
     private TextView voiceStatusText;
@@ -137,9 +152,19 @@ public class MainActivity extends Activity {
     private final Runnable voiceTimerTick = new Runnable() {
         @Override public void run() {
             if (voiceTimerText != null) {
-                voiceTimerText.setText(VoiceNotes.formatDuration(
-                        (SystemClock.elapsedRealtime()
-                                - voiceCaptureStartMillis) / 1000));
+                long elapsed = VoiceSession.elapsedSeconds(
+                        voiceAccumulatedSec, voiceCaptureStartMillis,
+                        SystemClock.elapsedRealtime());
+                voiceTimerText.setText(VoiceNotes.formatDuration(elapsed));
+                // 10-minute cap (v0.8 §5): stop cleanly, never cut
+                // off mid-word without telling the owner.
+                if (VoiceSession.hitCap(elapsed)) {
+                    stopAudioRecording();
+                    Toast.makeText(MainActivity.this,
+                            "10-minute limit — recording stopped",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
                 voiceTimerHandler.postDelayed(this, 500);
             }
         }
@@ -207,8 +232,9 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
         this.tabBar = tabBar;
+        addTabButton(tabBar, R.string.tab_home, TAB_HOME, GlyphView.TARGET);
         addTabButton(tabBar, R.string.tab_lists, TAB_LISTS, GlyphView.LIST);
-        addTabButton(tabBar, R.string.tab_calendar, TAB_CALENDAR, GlyphView.CALENDAR);
+        addTabButton(tabBar, R.string.tab_radar, TAB_RADAR, GlyphView.CALENDAR);
         addTabButton(tabBar, R.string.tab_potential, TAB_POTENTIAL, GlyphView.INBOX);
         addTabButton(tabBar, R.string.tab_profile, TAB_PROFILE, GlyphView.PROFILE);
 
@@ -262,8 +288,16 @@ public class MainActivity extends Activity {
             startActivity(new Intent(this, SetupActivity.class));
         }
 
-        showTab(TAB_LISTS);
+        showTab(TAB_HOME);
         runSync(true); // auto-sync from the Sheet on open (quiet on success)
+
+        // v0.8 §4: the mic widget opens straight into long-form
+        // recording (no dictation step, no pause cutoff). The
+        // recording creates its own mission; no composer needed.
+        if (getIntent() != null
+                && getIntent().getBooleanExtra(EXTRA_START_VOICE, false)) {
+            startLongFormRecording();
+        }
 
         // v0.7: register the FCM push token on app start (background
         // thread, never blocks). Delivers it to the Worker so Anton
@@ -275,6 +309,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // v0.8 §1/§2: open-time sweeps — missed hard deadlines fail
+        // here (never by snoozing), parked potentials resurface.
+        AlarmReceiver.runDeadlineSweep(this);
+        potentialStore.resurfaceDue();
         refreshContent();
         // v0.5 M2: re-schedule every alarm on open (reboot / force-stop
         // recovery — alarms do not survive either), then bring back
@@ -285,7 +323,36 @@ public class MainActivity extends Activity {
         // the pending count — the call site stays the same when M4
         // plugs the sender in here.
         Outbox.flush(this);
+        // v0.8 §2: pull Anton's monitors in the background (Watching
+        // view). Never on the UI thread; failure just leaves the
+        // last known rows in place.
+        refreshMonitorsInBackground();
         reopenPendingPopup();
+    }
+
+    /** Pull GET /monitors on a background thread and store the rows
+     * (MonitorStore). The Watching card re-renders on the next
+     * refresh; a failed pull keeps the previous rows. */
+    private void refreshMonitorsInBackground() {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    java.util.List<MonitorStore.Monitor> monitors =
+                            WorkerSyncClient.pullMonitors(MainActivity.this);
+                    if (!monitors.isEmpty()) {
+                        new MonitorStore(MainActivity.this).upsertAll(monitors);
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                if (currentTab == TAB_HOME) refreshContent();
+                            }
+                        });
+                    }
+                } catch (Exception e) {
+                    android.util.Log.w("MainActivity",
+                            "monitor pull failed: " + e);
+                }
+            }
+        }).start();
     }
 
     /**
@@ -385,12 +452,15 @@ public class MainActivity extends Activity {
     // ---------------- content ----------------
 
     private void refreshContent() {
-        if (currentTab == TAB_LISTS) {
+        if (currentTab == TAB_HOME) {
+            headerArea.removeAllViews();
+            buildHomeContent();
+        } else if (currentTab == TAB_LISTS) {
             buildHeader();
             buildListsContent();
-        } else if (currentTab == TAB_CALENDAR) {
+        } else if (currentTab == TAB_RADAR) {
             headerArea.removeAllViews();
-            buildCalendarContent();
+            buildRadarContent();
         } else if (currentTab == TAB_POTENTIAL) {
             headerArea.removeAllViews();
             buildPotentialContent();
@@ -399,6 +469,8 @@ public class MainActivity extends Activity {
             buildProfileContent();
         }
         if (tabBar != null) updateTabStyles(tabBar);
+        // v0.8 §4: keep the next-mission widget in step.
+        NextMissionWidgetProvider.refresh(this);
     }
 
     private void buildHeader() {
@@ -549,6 +621,636 @@ public class MainActivity extends Activity {
             empty.setPadding(0, dp(24), 0, 0);
             content.addView(empty);
         }
+    }
+
+    // ---------------- Mission Control home (v0.8 §2) ----------------
+
+    /** The default tab: calm, premium, one-handed. A greeting, the
+     * "What should I do now?" strip (transparent local filtering,
+     * labelled "On-device picks"), the next immediate mission and
+     * the active Doing session as LARGE cards, later commitments as
+     * smaller rows, and compact counts (Anton attention, Watching,
+     * Potential) — plus the search box and tonight's routine. */
+    private void buildHomeContent() {
+        content.removeAllViews();
+        long now = System.currentTimeMillis();
+        List<Mission> all = store.loadAll();
+
+        Calendar cal = Calendar.getInstance();
+        int hour = cal.get(Calendar.HOUR_OF_DAY);
+        int greetRes = hour < 12 ? R.string.greeting_morning
+                : hour < 18 ? R.string.greeting_afternoon
+                        : R.string.greeting_evening;
+        TextView greet = new TextView(this);
+        greet.setText(greetRes);
+        greet.setTextColor(UiKit.ink(this));
+        greet.setTextSize(26);
+        greet.setTypeface(null, Typeface.BOLD);
+        greet.setPadding(0, dp(12), 0, dp(2));
+        content.addView(greet);
+
+        TextView date = new TextView(this);
+        date.setText(DateFormat.format("EEEE, MMM d", cal).toString());
+        date.setTextColor(UiKit.muted(this));
+        date.setTextSize(15);
+        date.setPadding(0, 0, 0, dp(12));
+        content.addView(date);
+
+        // Search box → the local search view.
+        final EditText search = new EditText(this);
+        search.setHint("Search missions, notes, history…");
+        search.setTextColor(UiKit.ink(this));
+        search.setHintTextColor(UiKit.muted(this));
+        search.setPadding(dp(12), dp(10), dp(12), dp(10));
+        search.setBackground(UiKit.borderedBg(UiKit.border(this), 10, this));
+        search.setFocusable(false);
+        search.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showSearchView(); }
+        });
+        content.addView(search);
+
+        // "What should I do now?" — on-device picks only (no backend
+        // ranking exists yet; the label says so).
+        content.addView(UiKit.sectionHeader(this,
+                "WHAT SHOULD I DO NOW? · ON-DEVICE PICKS"));
+        final String[] pickLabels = {"Quick wins", "Low effort",
+                "Deep focus", "30 min"};
+        HorizontalScrollView pickScroll = new HorizontalScrollView(this);
+        pickScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout picks = new LinearLayout(this);
+        picks.setOrientation(LinearLayout.HORIZONTAL);
+        pickScroll.addView(picks);
+        for (final String label : pickLabels) {
+            Button chip = UiKit.chip(this, label,
+                    label.equals(homePick));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(8);
+            chip.setLayoutParams(lp);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    homePick = label;
+                    refreshContent();
+                }
+            });
+            picks.addView(chip);
+        }
+        content.addView(pickScroll);
+        List<Mission> pickList = pickMissions(all, homePick, now);
+        if (pickList.isEmpty()) {
+            TextView none = new TextView(this);
+            none.setText("Nothing in this lane right now.");
+            none.setTextColor(UiKit.muted(this));
+            none.setTextSize(14);
+            none.setPadding(0, dp(8), 0, dp(4));
+            content.addView(none);
+        } else {
+            for (Mission m : pickList) {
+                content.addView(buildRow(m, false));
+            }
+        }
+
+        // Next immediate mission + active Doing session, LARGE.
+        Mission next = nextImmediate(all, now);
+        Mission doing = activeDoing(all);
+        if (next != null || doing != null) {
+            content.addView(UiKit.sectionHeader(this, "UP NEXT"));
+            if (doing != null) {
+                content.addView(buildLargeCard(doing,
+                        "DOING NOW · " + Doing.startedAgoText(
+                                doing.doingUntilMillis, now)));
+            }
+            if (next != null && (doing == null || next.id != doing.id)) {
+                content.addView(buildLargeCard(next, "NEXT"));
+            }
+        }
+
+        // Later commitments, smaller rows.
+        List<Mission> later = laterCommitments(all, now);
+        if (!later.isEmpty()) {
+            content.addView(UiKit.sectionHeader(this, "LATER"));
+            for (Mission m : later) content.addView(buildRow(m, false));
+        }
+
+        // Compact counts.
+        content.addView(UiKit.sectionHeader(this, "COUNTS"));
+        int attention = antonAttentionCount();
+        int watching = new MonitorStore(this).count();
+        int potential = potentialStore.countPending();
+        content.addView(countRow("Anton attention", attention,
+                "Blocked missions + events waiting for Anton"));
+        content.addView(countRow("Watching", watching,
+                "Things Muse is monitoring for you"));
+        content.addView(countRow("Potential", potential,
+                "Ideas waiting for your call"));
+
+        // Watching card (never implies a monitor is running unless
+        // Anton published it).
+        buildWatchingCard();
+
+        // Tonight's routine, when enabled.
+        if (Prefs.nightEnabled(this)) {
+            content.addView(UiKit.sectionHeader(this, "TONIGHT"));
+            TextView routine = new TextView(this);
+            routine.setText("Nightly pass · 9 PM · "
+                    + Prefs.nightChecklist(this).length + " items");
+            routine.setTextColor(UiKit.muted(this));
+            routine.setTextSize(14);
+            routine.setPadding(0, dp(4), 0, dp(4));
+            content.addView(routine);
+        }
+        if (all.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText(R.string.no_missions);
+            empty.setTextColor(UiKit.muted(this));
+            empty.setTextSize(15);
+            empty.setPadding(0, dp(24), 0, 0);
+            content.addView(empty);
+        }
+    }
+
+    /** Transparent local picks: Quick wins = ≤15 min, Low effort =
+     * effort low, Deep focus = effort deep / ≥30 min, 30 min = fits
+     * in half an hour. Due-first ordering, max 3. */
+    private List<Mission> pickMissions(List<Mission> all, String pick,
+                                       long now) {
+        List<Mission> out = new ArrayList<Mission>();
+        for (Mission m : all) {
+            if (m.done || m.failed) continue;
+            if ("Quick wins".equals(pick)) {
+                if (m.estimatedMinutes > 0 && m.estimatedMinutes <= 15) {
+                    out.add(m);
+                }
+            } else if ("Low effort".equals(pick)) {
+                if ("low".equals(m.effort)) out.add(m);
+            } else if ("Deep focus".equals(pick)) {
+                if ("deep".equals(m.effort)
+                        || m.estimatedMinutes >= 30) out.add(m);
+            } else if ("30 min".equals(pick)) {
+                if (m.estimatedMinutes > 0 && m.estimatedMinutes <= 30) {
+                    out.add(m);
+                }
+            }
+        }
+        Collections.sort(out, new Comparator<Mission>() {
+            @Override public int compare(Mission a, Mission b) {
+                long da = a.effectiveReminderMillis() == 0 ? Long.MAX_VALUE
+                        : a.effectiveReminderMillis();
+                long db = b.effectiveReminderMillis() == 0 ? Long.MAX_VALUE
+                        : b.effectiveReminderMillis();
+                return Long.compare(da, db);
+            }
+        });
+        return out.size() > 3 ? out.subList(0, 3) : out;
+    }
+
+    /** The next immediate mission: the soonest un-done, un-failed
+     * timed mission. */
+    private Mission nextImmediate(List<Mission> all, long now) {
+        Mission best = null;
+        for (Mission m : all) {
+            if (m.done || m.failed) continue;
+            long t = m.effectiveReminderMillis();
+            if (t <= 0) continue;
+            if (best == null
+                    || t < best.effectiveReminderMillis()) best = m;
+        }
+        return best;
+    }
+
+    /** The mission currently in a Doing session, if any. */
+    private Mission activeDoing(List<Mission> all) {
+        for (Mission m : all) {
+            if (!m.done && Doing.isInDoingMode(m.doingUntilMillis)) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    /** Open the bottom half-screen preview for a mission (the same
+     * preview the v0.7 list rows open: OverlayActivity with the
+     * mission id + "preview"). Radar rows, search hits and Home
+     * cards all funnel through here. */
+    private void openMissionPreview(Mission m) {
+        if (m == null) return;
+        Intent i = new Intent(this, OverlayActivity.class);
+        i.putExtra(AlarmScheduler.EXTRA_MISSION_ID, m.id);
+        i.putExtra("preview", true);
+        startActivity(i);
+    }
+
+    /** Later commitments: timed missions after the next one, max 5. */
+    private List<Mission> laterCommitments(List<Mission> all, long now) {
+        List<Mission> timed = new ArrayList<Mission>();
+        Mission next = nextImmediate(all, now);
+        for (Mission m : all) {
+            if (m.done || m.failed) continue;
+            if (m.effectiveReminderMillis() <= 0) continue;
+            if (next != null && m.id == next.id) continue;
+            timed.add(m);
+        }
+        Collections.sort(timed, new Comparator<Mission>() {
+            @Override public int compare(Mission a, Mission b) {
+                return Long.compare(a.effectiveReminderMillis(),
+                        b.effectiveReminderMillis());
+            }
+        });
+        return timed.size() > 5 ? timed.subList(0, 5) : timed;
+    }
+
+    /** Anton attention items: blocked missions + outbox events
+     * sent but not yet acknowledged. */
+    private int antonAttentionCount() {
+        int n = 0;
+        for (Mission m : store.loadAll()) {
+            if (!m.done && m.blockedReason != null) n++;
+        }
+        n += Outbox.pendingCount(this);
+        return n;
+    }
+
+    private View countRow(String label, int count, String hint) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(UiKit.roundedBg(UiKit.surface(this), 10, this));
+        row.setPadding(dp(14), dp(11), dp(14), dp(11));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        row.setLayoutParams(lp);
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setTextColor(UiKit.ink(this));
+        l.setTextSize(15);
+        l.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        l.setLayoutParams(llp);
+        row.addView(l);
+        TextView h = new TextView(this);
+        h.setText(hint);
+        h.setTextColor(UiKit.muted(this));
+        h.setTextSize(12);
+        h.setPadding(dp(8), 0, dp(8), 0);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f);
+        h.setLayoutParams(hlp);
+        row.addView(h);
+        TextView c = new TextView(this);
+        c.setText(String.valueOf(count));
+        c.setTextColor(UiKit.ACCENT);
+        c.setTextSize(18);
+        c.setTypeface(null, Typeface.BOLD);
+        row.addView(c);
+        return row;
+    }
+
+    /** A large card for the next mission / Doing session. Tapping
+     * opens the popup preview. */
+    private View buildLargeCard(final Mission m, String kicker) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(UiKit.roundedBg(UiKit.surface(this), 14, this));
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(10);
+        card.setLayoutParams(lp);
+        TextView k = UiKit.kicker(this, kicker);
+        card.addView(k);
+        TextView t = new TextView(this);
+        t.setText(m.title);
+        t.setTextColor(UiKit.ink(this));
+        t.setTextSize(20);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setPadding(0, dp(6), 0, 0);
+        card.addView(t);
+        TextView meta = new TextView(this);
+        String when = m.effectiveReminderMillis() > 0
+                ? DateFormat.format("EEE h:mm a",
+                        m.effectiveReminderMillis()).toString()
+                : "No time set";
+        String dl = m.hardDeadlineMillis > 0
+                ? " · " + DeadlineCheck.deadlineLine(m,
+                        System.currentTimeMillis())
+                : "";
+        meta.setText(when + dl);
+        meta.setTextColor(UiKit.muted(this));
+        meta.setTextSize(14);
+        meta.setPadding(0, dp(4), 0, 0);
+        card.addView(meta);
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                openMissionPreview(m);
+            }
+        });
+        return card;
+    }
+
+    /** Watching card: monitors Anton published, with expected
+     * outcome, next check, external deadline and last verified
+     * status. Empty state says plainly that no monitor is
+     * confirmed — never implying one is running. */
+    private void buildWatchingCard() {
+        content.addView(UiKit.sectionHeader(this, "WATCHING"));
+        List<MonitorStore.Monitor> monitors =
+                new MonitorStore(this).loadAll();
+        if (monitors.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No monitors confirmed — when Muse starts "
+                    + "watching something for you, it shows up here.");
+            empty.setTextColor(UiKit.muted(this));
+            empty.setTextSize(14);
+            empty.setPadding(0, dp(4), 0, dp(4));
+            content.addView(empty);
+            return;
+        }
+        for (MonitorStore.Monitor mon : monitors) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setBackground(UiKit.roundedBg(UiKit.surface(this), 12, this));
+            row.setPadding(dp(14), dp(12), dp(14), dp(12));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(8);
+            row.setLayoutParams(lp);
+            TextView t = new TextView(this);
+            t.setText(mon.title);
+            t.setTextColor(UiKit.ink(this));
+            t.setTextSize(16);
+            t.setTypeface(null, Typeface.BOLD);
+            row.addView(t);
+            StringBuilder sb = new StringBuilder();
+            if (mon.expectedOutcome != null) {
+                sb.append("Expect: ").append(mon.expectedOutcome);
+            }
+            if (mon.nextCheckMillis > 0) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append("Next check: ").append(DateFormat.format(
+                        "EEE MMM d, h:mm a", mon.nextCheckMillis));
+            }
+            if (mon.externalDeadlineMillis > 0) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append("External deadline: ").append(DateFormat.format(
+                        "EEE MMM d", mon.externalDeadlineMillis));
+            }
+            if (mon.lastStatus != null) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append("Last verified: ").append(mon.lastStatus);
+                if (mon.lastVerifiedMillis > 0) {
+                    sb.append(" · ").append(DateFormat.format(
+                            "MMM d, h:mm a", mon.lastVerifiedMillis));
+                }
+            }
+            TextView meta = new TextView(this);
+            meta.setText(sb.toString());
+            meta.setTextColor(UiKit.muted(this));
+            meta.setTextSize(13);
+            meta.setPadding(0, dp(4), 0, 0);
+            row.addView(meta);
+            content.addView(row);
+        }
+    }
+
+    // ---------------- local search (v0.8 §2) ----------------
+
+    /** Full search view over missions + potentials + activity
+     * history, ranked by SearchIndex (title > body). No semantic
+     * search is claimed — substring tokens only. */
+    private void showSearchView() {
+        content.removeAllViews();
+        TextView title = new TextView(this);
+        title.setText("Search");
+        title.setTextColor(UiKit.ink(this));
+        title.setTextSize(26);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setPadding(0, dp(12), 0, dp(4));
+        content.addView(title);
+        final EditText search = new EditText(this);
+        search.setHint("Search missions, notes, history…");
+        search.setTextColor(UiKit.ink(this));
+        search.setHintTextColor(UiKit.muted(this));
+        search.setPadding(dp(12), dp(10), dp(12), dp(10));
+        search.setBackground(UiKit.borderedBg(UiKit.border(this), 10, this));
+        content.addView(search);
+        final LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        results.setPadding(0, dp(12), 0, 0);
+        content.addView(results);
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int st,
+                    int c, int a) {}
+            @Override public void onTextChanged(CharSequence s, int st,
+                    int b, int c) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                renderSearchResults(results, s.toString());
+            }
+        });
+        search.requestFocus();
+        renderSearchResults(results, "");
+    }
+
+    private void renderSearchResults(LinearLayout results, String query) {
+        results.removeAllViews();
+        if (query.trim().isEmpty()) {
+            TextView hint = new TextView(this);
+            hint.setText("Type to search missions, Potential and history.");
+            hint.setTextColor(UiKit.muted(this));
+            hint.setTextSize(14);
+            results.addView(hint);
+            return;
+        }
+        List<SearchIndex.Doc> docs = new ArrayList<SearchIndex.Doc>();
+        for (Mission m : store.loadAll()) {
+            docs.add(new SearchIndex.Doc("mission",
+                    String.valueOf(m.id), m.title,
+                    (m.details == null ? "" : m.details + " ")
+                            + (m.list == null ? "" : m.list)));
+        }
+        for (Potential p : potentialStore.loadAll()) {
+            docs.add(new SearchIndex.Doc("potential", p.potentialId,
+                    p.title, p.details == null ? "" : p.details));
+        }
+        for (String line : ActivityLog.recentLines(this, 50)) {
+            docs.add(new SearchIndex.Doc("history", line, line, ""));
+        }
+        List<SearchIndex.Hit> hits = SearchIndex.search(docs, query);
+        if (hits.isEmpty()) {
+            TextView none = new TextView(this);
+            none.setText("No matches for \"" + query.trim() + "\".");
+            none.setTextColor(UiKit.muted(this));
+            none.setTextSize(14);
+            results.addView(none);
+            return;
+        }
+        for (final SearchIndex.Hit hit : hits) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setBackground(UiKit.roundedBg(UiKit.surface(this), 10, this));
+            row.setPadding(dp(14), dp(11), dp(14), dp(11));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(8);
+            row.setLayoutParams(lp);
+            TextView kind = UiKit.kicker(this,
+                    hit.kind.toUpperCase(Locale.US));
+            row.addView(kind);
+            TextView t = new TextView(this);
+            t.setText(hit.title);
+            t.setTextColor(UiKit.ink(this));
+            t.setTextSize(15);
+            t.setTypeface(null, Typeface.BOLD);
+            row.addView(t);
+            if (hit.kind.equals("mission")) {
+                try {
+                    final long mid = Long.parseLong(hit.refId);
+                    row.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            Mission m = store.loadById(mid);
+                            if (m != null) openMissionPreview(m);
+                        }
+                    });
+                } catch (NumberFormatException ignored) {
+                }
+            } else if (hit.kind.equals("potential")) {
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        showTab(TAB_POTENTIAL);
+                    }
+                });
+            }
+            results.addView(row);
+        }
+    }
+
+    // ---------------- Radar (v0.8 §2) ----------------
+
+    /** 7-day timeline/agenda: hard deadlines are marked distinctly
+     * from reminder times, overloaded days are flagged, and tapping
+     * a row opens the mission to inspect/reschedule. */
+    private void buildRadarContent() {
+        content.removeAllViews();
+        TextView title = new TextView(this);
+        title.setText("Radar — next 7 days");
+        title.setTextColor(UiKit.ink(this));
+        title.setTextSize(26);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setPadding(0, dp(12), 0, dp(4));
+        content.addView(title);
+        TextView sub = new TextView(this);
+        sub.setText("Deadlines in red, reminders in blue. "
+                + "Tap a mission to inspect or reschedule it.");
+        sub.setTextColor(UiKit.muted(this));
+        sub.setTextSize(14);
+        sub.setPadding(0, 0, 0, dp(12));
+        content.addView(sub);
+
+        long now = System.currentTimeMillis();
+        long dayStart = startOfToday();
+        List<Mission> all = filtered();
+        boolean any = false;
+        for (int d = 0; d < 7; d++) {
+            long from = dayStart + d * 24L * 60L * 60L * 1000L;
+            long to = from + 24L * 60L * 60L * 1000L;
+            List<Mission> day = new ArrayList<Mission>();
+            List<Mission> deadlines = new ArrayList<Mission>();
+            for (Mission m : all) {
+                if (m.done) continue;
+                long rem = m.effectiveReminderMillis();
+                if (rem >= from && rem < to) day.add(m);
+                if (m.hardDeadlineMillis >= from
+                        && m.hardDeadlineMillis < to) deadlines.add(m);
+            }
+            if (day.isEmpty() && deadlines.isEmpty()) continue;
+            any = true;
+            String label = d == 0 ? "TODAY · "
+                    + DateFormat.format("EEEE, MMM d", from)
+                    : d == 1 ? "TOMORROW · "
+                    + DateFormat.format("EEEE, MMM d", from)
+                    : DateFormat.format("EEEE, MMM d", from)
+                            .toString().toUpperCase();
+            content.addView(UiKit.sectionHeader(this, label));
+            // Overload: 4+ timed items in one day.
+            if (day.size() + deadlines.size() >= 4) {
+                TextView overload = new TextView(this);
+                overload.setText("Busy day — "
+                        + (day.size() + deadlines.size())
+                        + " timed items. Consider moving one.");
+                overload.setTextColor(UiKit.AMBER);
+                overload.setTextSize(13);
+                overload.setTypeface(null, Typeface.BOLD);
+                overload.setPadding(0, 0, 0, dp(6));
+                content.addView(overload);
+            }
+            for (Mission m : deadlines) {
+                content.addView(buildRadarRow(m, true));
+            }
+            for (Mission m : day) {
+                if (deadlines.contains(m)) continue;
+                content.addView(buildRadarRow(m, false));
+            }
+        }
+        // Undated missions still belong somewhere.
+        List<Mission> nd = new ArrayList<Mission>();
+        for (Mission m : all) {
+            if (!m.done && m.effectiveReminderMillis() <= 0) nd.add(m);
+        }
+        addSection(R.string.section_no_deadline, nd, false);
+        if (!any && nd.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("Nothing on the radar for the next 7 days.");
+            empty.setTextColor(UiKit.muted(this));
+            empty.setTextSize(15);
+            empty.setPadding(0, dp(24), 0, 0);
+            content.addView(empty);
+        }
+    }
+
+    /** One Radar row: red "DEADLINE" chip for hard deadlines, blue
+     * time for reminders. Tap opens the preview (reschedule from
+     * there). */
+    private View buildRadarRow(final Mission m, boolean isDeadline) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(UiKit.roundedBg(UiKit.surface(this), 10, this));
+        row.setPadding(dp(14), dp(11), dp(14), dp(11));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        row.setLayoutParams(lp);
+        TextView chip = new TextView(this);
+        long when = isDeadline ? m.hardDeadlineMillis
+                : m.effectiveReminderMillis();
+        chip.setText(isDeadline ? "DEADLINE" : DateFormat.format(
+                "h:mm a", when).toString());
+        chip.setTextColor(isDeadline ? UiKit.RED : UiKit.ACCENT);
+        chip.setTextSize(12);
+        chip.setTypeface(null, Typeface.BOLD);
+        chip.setPadding(0, 0, dp(10), 0);
+        row.addView(chip);
+        TextView t = new TextView(this);
+        t.setText(m.title);
+        t.setTextColor(UiKit.ink(this));
+        t.setTextSize(15);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        t.setLayoutParams(tp);
+        row.addView(t);
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                openMissionPreview(m);
+            }
+        });
+        return row;
     }
 
     private void buildCalendarContent() {
@@ -715,7 +1417,8 @@ public class MainActivity extends Activity {
         String q = potentialQuery.trim().toLowerCase(Locale.US);
         for (Potential p : all) {
             if (potentialShowDismissed && !p.isDismissed()) continue;
-            if (!potentialShowDismissed && !p.isPending()) continue;
+            if (!potentialShowDismissed && !p.isPending()
+                    && !p.isParked()) continue;
             if (!"All".equalsIgnoreCase(potentialFilter)) {
                 String disp = displayList(p.list);
                 if (disp == null || !disp.equalsIgnoreCase(potentialFilter)) continue;
@@ -809,6 +1512,58 @@ public class MainActivity extends Activity {
             });
             btnRow.addView(notDoing);
             row.addView(btnRow);
+
+            // v0.8 §2: parking — "Remind me later" (+7 days) and
+            // "Park until Monday" (next Monday 9 AM). Parked items
+            // resurface to pending on open, never as popups.
+            LinearLayout parkRow = new LinearLayout(this);
+            parkRow.setOrientation(LinearLayout.HORIZONTAL);
+            parkRow.setPadding(0, dp(8), 0, 0);
+            Button later = UiKit.secondaryButton(this, "Remind me later");
+            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            llp.rightMargin = dp(8);
+            later.setLayoutParams(llp);
+            later.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    parkPotential(p, System.currentTimeMillis()
+                            + 7L * 24L * 60L * 60L * 1000L);
+                }
+            });
+            parkRow.addView(later);
+            Button monday = UiKit.secondaryButton(this, "Park until Monday");
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            monday.setLayoutParams(mlp);
+            monday.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    parkPotential(p, nextMondayAt9());
+                }
+            });
+            parkRow.addView(monday);
+            row.addView(parkRow);
+        } else if (p.isParked()) {
+            TextView parked = new TextView(this);
+            parked.setText("Parked until "
+                    + DateFormat.format("EEE MMM d, h:mm a",
+                            p.parkedUntilMillis)
+                    + " — it will come back for triage then.");
+            parked.setTextColor(UiKit.MUTED);
+            parked.setTextSize(13);
+            parked.setPadding(0, dp(6), 0, 0);
+            row.addView(parked);
+            Button unpark = UiKit.secondaryButton(this, "Bring back now");
+            LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            ulp.topMargin = dp(10);
+            unpark.setLayoutParams(ulp);
+            unpark.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    unparkPotential(p);
+                }
+            });
+            row.addView(unpark);
         } else if (p.isDismissed()) {
             Button restore = UiKit.secondaryButton(this,
                     getString(R.string.potential_restore));
@@ -917,6 +1672,48 @@ public class MainActivity extends Activity {
         refreshContent();
     }
 
+    /** Park a potential until `untilMillis` (v0.8 §2). It leaves
+     * the triage list and resurfaces to pending on open when the
+     * time passes — never as a popup. */
+    private void parkPotential(Potential p, long untilMillis) {
+        String eventType = p.applyPark(untilMillis);
+        potentialStore.save(p);
+        Outbox.recordPotential(this, p.potentialId, eventType,
+                OutboxPolicy.obj(
+                        OutboxPolicy.pairLong("parked_until", untilMillis)));
+        ActivityLog.log(this, "Potential parked until "
+                + DateFormat.format("EEE MMM d, h:mm a", untilMillis)
+                + ": '" + p.title + "'");
+        refreshContent();
+        Toast.makeText(this, "Parked — it'll come back for triage",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /** Bring a parked potential back to pending immediately. */
+    private void unparkPotential(Potential p) {
+        String eventType = p.applyResurface();
+        potentialStore.save(p);
+        Outbox.recordPotential(this, p.potentialId, eventType, null);
+        ActivityLog.log(this, "Potential unparked: '" + p.title + "'");
+        refreshContent();
+    }
+
+    /** Next Monday 9 AM local (the "Park until Monday" target). */
+    private long nextMondayAt9() {
+        Calendar c = Calendar.getInstance();
+        c.set(Calendar.HOUR_OF_DAY, 9);
+        c.set(Calendar.MINUTE, 0);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        int dow = c.get(Calendar.DAY_OF_WEEK);
+        int add = (Calendar.MONDAY - dow + 7) % 7;
+        if (add == 0 && c.getTimeInMillis() <= System.currentTimeMillis()) {
+            add = 7;
+        }
+        c.add(Calendar.DAY_OF_YEAR, add);
+        return c.getTimeInMillis();
+    }
+
     /** Tap a potential: convert it. The composer opens pre-filled;
      * creating the mission marks the potential converted and records
      * potential_converted with the new missionId in the payload. */
@@ -1004,7 +1801,22 @@ public class MainActivity extends Activity {
                 battery ? "Unrestricted" : "Optimised by Android");
         addProfileRow("Sheet", currentSpreadsheetId());
         addProfileRow("Mission Failed rule",
-                getString(R.string.failed_threshold_note));
+                "FAILED only when a hard deadline passes uncompleted — "
+                + "snoozing never fails a mission (v0.8).");
+        addProfileRow("Location (geofence)",
+                GeofenceHelper.hasFineLocation(this)
+                        ? (GeofenceHelper.hasBackgroundLocation(this)
+                                ? "Fine + background granted"
+                                : "Fine granted — background missing "
+                                        + "(arrival needs it)")
+                        : "Not granted — arrival routine uses manual mode");
+        addProfileRow("Home location",
+                Prefs.hasHomeLocation(this)
+                        ? String.format(Locale.US, "%.5f, %.5f",
+                                Prefs.homeLat(this), Prefs.homeLng(this))
+                        : "Not set — arrival routine can't geofence yet");
+        addProfileRow("Mode (for rescheduling)",
+                Prefs.mode(this));
 
         Button setupBtn = UiKit.secondaryButton(this, getString(R.string.open_setup));
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
@@ -1035,6 +1847,9 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { showSheetSettings(); }
         });
         content.addView(sheetBtn);
+
+        // v0.8 settings (§3, §5, §9): routines, scheduling, DND.
+        buildV08Settings();
 
         content.addView(UiKit.sectionHeader(this, getString(R.string.activity_log_title)));
         LinearLayout logPanel = new LinearLayout(this);
@@ -1068,6 +1883,429 @@ public class MainActivity extends Activity {
         version.setTextSize(13);
         version.setPadding(0, dp(16), 0, 0);
         content.addView(version);
+    }
+
+    // ---------------- v0.8 settings (§3, §5, §9) ----------------
+
+    /** Routines, scheduling policy and DND controls. Every control
+     * re-renders on tap; text fields save on their Save button. */
+    private void buildV08Settings() {
+        content.addView(UiKit.sectionHeader(this, "ROUTINES & SCHEDULING"));
+
+        // Mode switch: Home / Work / Auto.
+        content.addView(settingsLabel("I'm currently…"));
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (final String mode : new String[]{Prefs.MODE_HOME,
+                Prefs.MODE_WORK, Prefs.MODE_AUTO}) {
+            Button b = UiKit.chip(this,
+                    Prefs.MODE_HOME.equals(mode) ? "Home"
+                            : Prefs.MODE_WORK.equals(mode) ? "Work" : "Auto",
+                    mode.equals(Prefs.mode(this)));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(8);
+            b.setLayoutParams(lp);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    Prefs.setMode(MainActivity.this, mode);
+                    refreshContent();
+                }
+            });
+            modeRow.addView(b);
+        }
+        content.addView(modeRow);
+
+        // Home location capture (last known location; needs the
+        // fine-location grant — otherwise Setup is the route).
+        Button homeBtn = UiKit.secondaryButton(this,
+                Prefs.hasHomeLocation(this)
+                        ? "Update home from current location"
+                        : "Set home from current location");
+        LinearLayout.LayoutParams hblp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        hblp.topMargin = dp(12);
+        homeBtn.setLayoutParams(hblp);
+        homeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                captureHomeLocation();
+            }
+        });
+        content.addView(homeBtn);
+        Button imHomeBtn = UiKit.secondaryButton(this,
+                "I'm home — run the walkthrough now");
+        imHomeBtn.setLayoutParams(hblp);
+        imHomeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                runArrivalRoutineNow();
+            }
+        });
+        content.addView(imHomeBtn);
+
+        // Arrival routine toggle + delay stepper (10–15 min).
+        addToggleRow("Arrival walkthrough",
+                "Pops 10–15 min after you get home",
+                Prefs.arrivalEnabled(this),
+                new Runnable() {
+                    @Override public void run() {
+                        boolean on = !Prefs.arrivalEnabled(MainActivity.this);
+                        Prefs.setArrivalEnabled(MainActivity.this, on);
+                        if (on) GeofenceHelper.registerHomeGeofence(
+                                MainActivity.this);
+                        else GeofenceHelper.removeHomeGeofence(
+                                MainActivity.this);
+                        refreshContent();
+                    }
+                });
+        addStepperRow("Arrival delay (min)",
+                Prefs.arrivalDelayMin(this),
+                (int) (RoutineEngine.MIN_ARRIVAL_DELAY_MILLIS / 60000L),
+                (int) (RoutineEngine.MAX_ARRIVAL_DELAY_MILLIS / 60000L),
+                new StepperCallback() {
+                    @Override public void onChanged(int value) {
+                        Prefs.setArrivalDelayMin(MainActivity.this, value);
+                    }
+                });
+
+        // Nightly routine toggle.
+        addToggleRow("Nightly pass (9 PM)",
+                "One popup with the home checklist",
+                Prefs.nightEnabled(this),
+                new Runnable() {
+                    @Override public void run() {
+                        boolean on = !Prefs.nightEnabled(MainActivity.this);
+                        Prefs.setNightEnabled(MainActivity.this, on);
+                        if (on) {
+                            AlarmScheduler.scheduleNightRoutine(
+                                    MainActivity.this,
+                                    AlarmScheduler.nextNightRunMillis(
+                                            System.currentTimeMillis()));
+                        } else {
+                            AlarmScheduler.cancelNightRoutine(
+                                    MainActivity.this);
+                        }
+                        refreshContent();
+                    }
+                });
+
+        // Nightly checklist template (one item per line).
+        content.addView(settingsLabel("Nightly checklist (one per line)"));
+        final EditText checklistEdit = new EditText(this);
+        checklistEdit.setText(joinLines(Prefs.nightChecklist(this)));
+        checklistEdit.setTextColor(UiKit.INK);
+        checklistEdit.setTextSize(14);
+        checklistEdit.setBackground(
+                UiKit.borderedBg(UiKit.BORDER, 10, this));
+        checklistEdit.setPadding(dp(12), dp(10), dp(12), dp(10));
+        checklistEdit.setMinLines(4);
+        content.addView(checklistEdit);
+        Button saveChecklist = UiKit.secondaryButton(this,
+                "Save checklist");
+        LinearLayout.LayoutParams sclp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        sclp.topMargin = dp(8);
+        saveChecklist.setLayoutParams(sclp);
+        saveChecklist.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String[] items = splitLines(
+                        checklistEdit.getText().toString());
+                if (items.length == 0) {
+                    Toast.makeText(MainActivity.this,
+                            "Checklist needs at least one item",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                Prefs.setNightChecklist(MainActivity.this,
+                        RoutineEngine.serializeTemplate(items));
+                Toast.makeText(MainActivity.this, "Checklist saved",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+        content.addView(saveChecklist);
+
+        // Preferred slots (comma list HH:MM).
+        content.addView(settingsLabel(
+                "Preferred times (comma list, HH:MM)"));
+        final EditText slotsEdit = new EditText(this);
+        slotsEdit.setText(Prefs.preferredSlotsRaw(this));
+        slotsEdit.setTextColor(UiKit.INK);
+        slotsEdit.setTextSize(14);
+        slotsEdit.setBackground(UiKit.borderedBg(UiKit.BORDER, 10, this));
+        slotsEdit.setPadding(dp(12), dp(10), dp(12), dp(10));
+        content.addView(slotsEdit);
+        Button saveSlots = UiKit.secondaryButton(this, "Save times");
+        saveSlots.setLayoutParams(sclp);
+        saveSlots.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String raw = slotsEdit.getText().toString().trim();
+                java.util.List<String> parsed =
+                        SnoozeSlots.parsePreferredSlots(raw);
+                if (parsed.isEmpty()) {
+                    Toast.makeText(MainActivity.this,
+                            "Use HH:MM times, e.g. 08:00, 12:00",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                Prefs.setPreferredSlots(MainActivity.this,
+                        SnoozeSlots.serializePreferredSlots(parsed));
+                Toast.makeText(MainActivity.this, "Times saved",
+                        Toast.LENGTH_SHORT).show();
+                refreshContent();
+            }
+        });
+        content.addView(saveSlots);
+
+        // Blocker threshold stepper.
+        addStepperRow("Blocked prompt after N snoozes",
+                Prefs.blockerThreshold(this), 1, 10,
+                new StepperCallback() {
+                    @Override public void onChanged(int value) {
+                        Prefs.setBlockerThreshold(MainActivity.this, value);
+                    }
+                });
+
+        // DND respect toggle.
+        addToggleRow("Respect Do Not Disturb",
+                "Flexible popups become notifications under DND; "
+                        + "hard deadlines still pop up",
+                Prefs.respectDnd(this),
+                new Runnable() {
+                    @Override public void run() {
+                        Prefs.setRespectDnd(MainActivity.this,
+                                !Prefs.respectDnd(MainActivity.this));
+                        refreshContent();
+                    }
+                });
+
+        // Routine history (trigger log).
+        content.addView(UiKit.sectionHeader(this, "ROUTINE HISTORY"));
+        List<RoutineStore.Routine> history =
+                new RoutineStore(this).recentHistory(5);
+        if (history.isEmpty()) {
+            TextView none = new TextView(this);
+            none.setText("No routine runs yet.");
+            none.setTextColor(UiKit.MUTED);
+            none.setTextSize(14);
+            content.addView(none);
+        } else {
+            for (RoutineStore.Routine r : history) {
+                TextView line = new TextView(this);
+                line.setText(DateFormat.format("EEE MMM d, h:mm a",
+                        r.createdAt) + " · " + r.title + " · " + r.state
+                        + (r.suppressedReason != null
+                                ? " (" + r.suppressedReason + ")" : ""));
+                line.setTextColor(UiKit.MUTED);
+                line.setTextSize(13);
+                line.setPadding(0, 0, 0, dp(4));
+                content.addView(line);
+            }
+        }
+
+        // Statistics.
+        content.addView(UiKit.sectionHeader(this, "THIS WEEK"));
+        int done = 0, snoozed = 0, blocked = 0, failed = 0;
+        long weekAgo = System.currentTimeMillis()
+                - 7L * 24L * 60L * 60L * 1000L;
+        for (Mission m : store.loadAll()) {
+            if (m.done && m.lastDoneMillis >= weekAgo) done++;
+            if (m.delayCount > 0) snoozed += m.delayCount;
+            if (m.blockedReason != null) blocked++;
+            if (m.failed) failed++;
+        }
+        addProfileRow("Completed (7 days)", String.valueOf(done));
+        addProfileRow("Snoozes (all time)", String.valueOf(snoozed));
+        addProfileRow("Blocked right now", String.valueOf(blocked));
+        addProfileRow("Failed (deadline missed)", String.valueOf(failed));
+
+        // Experiments — honest labels, never claimed live.
+        content.addView(UiKit.sectionHeader(this, "EXPERIMENTS"));
+        addProfileRow("Voice transcription",
+                "Blocked — no verified backend route. Voice notes "
+                        + "send as audio; Anton listens.");
+        addProfileRow("Galaxy Watch companion",
+                "Not built — mirrored notifications with Done / "
+                        + "Snooze actions are the Watch story.");
+        addProfileRow("Tesla arrival signal",
+                "Not wired — geofence + manual \"I'm home\" only.");
+        addProfileRow("Weekly review (Sat 10 AM)",
+                "Not scheduled from here — ask in chat to set it up.");
+    }
+
+    private interface StepperCallback {
+        void onChanged(int value);
+    }
+
+    private TextView settingsLabel(String text) {
+        TextView l = new TextView(this);
+        l.setText(text);
+        l.setTextColor(UiKit.MUTED);
+        l.setTextSize(12);
+        l.setTypeface(null, Typeface.BOLD);
+        l.setPadding(0, dp(14), 0, dp(6));
+        return l;
+    }
+
+    private String joinLines(String[] items) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < items.length; i++) {
+            if (i > 0) sb.append("\n");
+            sb.append(items[i]);
+        }
+        return sb.toString();
+    }
+
+    private String[] splitLines(String raw) {
+        List<String> out = new ArrayList<String>();
+        for (String line : raw.split("\n")) {
+            String t = line.trim();
+            if (!t.isEmpty()) out.add(t);
+        }
+        return out.toArray(new String[0]);
+    }
+
+    /** A toggle row: label + hint + an On/Off button. */
+    private void addToggleRow(String label, String hint, boolean on,
+                              final Runnable onToggle) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(8), 0, dp(8));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        texts.setLayoutParams(tp);
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setTextColor(UiKit.INK);
+        l.setTextSize(15);
+        l.setTypeface(null, Typeface.BOLD);
+        texts.addView(l);
+        TextView h = new TextView(this);
+        h.setText(hint);
+        h.setTextColor(UiKit.MUTED);
+        h.setTextSize(12);
+        texts.addView(h);
+        row.addView(texts);
+        Button b = UiKit.secondaryButton(this, on ? "On" : "Off");
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { onToggle.run(); }
+        });
+        row.addView(b);
+        content.addView(row);
+        View div = new View(this);
+        div.setBackgroundColor(Color.parseColor("#E0E3E8"));
+        content.addView(div, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+    }
+
+    /** A stepper row: label + value with − / + buttons. */
+    private void addStepperRow(String label, final int value, final int min,
+                               final int max, final StepperCallback cb) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(8), 0, dp(8));
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setTextColor(UiKit.INK);
+        l.setTextSize(15);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        l.setLayoutParams(llp);
+        row.addView(l);
+        Button minus = UiKit.secondaryButton(this, "−");
+        minus.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (value > min) {
+                    cb.onChanged(value - 1);
+                    refreshContent();
+                }
+            }
+        });
+        row.addView(minus);
+        TextView val = new TextView(this);
+        val.setText(String.valueOf(value));
+        val.setTextColor(UiKit.INK);
+        val.setTextSize(16);
+        val.setTypeface(null, Typeface.BOLD);
+        val.setPadding(dp(12), 0, dp(12), 0);
+        row.addView(val);
+        Button plus = UiKit.secondaryButton(this, "+");
+        plus.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (value < max) {
+                    cb.onChanged(value + 1);
+                    refreshContent();
+                }
+            }
+        });
+        row.addView(plus);
+        content.addView(row);
+        View div = new View(this);
+        div.setBackgroundColor(Color.parseColor("#E0E3E8"));
+        content.addView(div, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+    }
+
+    /** Capture home from the last known location (Play services).
+     * Needs fine location; without it, Setup is the route. */
+    private void captureHomeLocation() {
+        if (!GeofenceHelper.hasFineLocation(this)) {
+            Toast.makeText(this,
+                    "Grant location first (Setup → permissions)",
+                    Toast.LENGTH_LONG).show();
+            startActivity(new Intent(this, SetupActivity.class));
+            return;
+        }
+        try {
+            com.google.android.gms.location.FusedLocationProviderClient
+                    client = com.google.android.gms.location
+                            .LocationServices
+                            .getFusedLocationProviderClient(this);
+            client.getLastLocation().addOnSuccessListener(
+                    new com.google.android.gms.tasks.OnSuccessListener<
+                            android.location.Location>() {
+                        @Override public void onSuccess(
+                                android.location.Location loc) {
+                            if (loc == null) {
+                                Toast.makeText(MainActivity.this,
+                                        "No location fix yet — try again "
+                                                + "outside, or type it in",
+                                        Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            Prefs.setHomeLocation(MainActivity.this,
+                                    loc.getLatitude(), loc.getLongitude());
+                            GeofenceHelper.registerHomeGeofence(
+                                    MainActivity.this);
+                            Toast.makeText(MainActivity.this,
+                                    "Home set — geofence registered",
+                                    Toast.LENGTH_SHORT).show();
+                            refreshContent();
+                        }
+                    });
+        } catch (Exception e) {
+            Toast.makeText(this, "Location failed: " + e.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** Manual "I'm home": runs the arrival walkthrough now (the
+     * fallback when location is off or the geofence missed). */
+    private void runArrivalRoutineNow() {
+        RoutineStore rs = new RoutineStore(this);
+        String id = rs.create(RoutineStore.KIND_ARRIVAL,
+                "Arrival walkthrough", "manual: I'm home",
+                Prefs.nightChecklist(this));
+        if (id == null) return;
+        rs.markFired(id);
+        Intent popup = new Intent(this, OverlayActivity.class);
+        popup.putExtra(OverlayActivity.EXTRA_ROUTINE_ID, id);
+        startActivity(popup);
     }
 
     private void addProfileRow(String label, String value) {
@@ -1380,7 +2618,7 @@ public class MainActivity extends Activity {
         if (!m.done) {
             if (m.isRecurring()) {
                 boolean advanced = OccurrenceFlow.completeOccurrence(
-                        this, m, "user", null);
+                        this, m, "aman", null);
                 MissedMissions.clear(this, m.id);
                 ActivityLog.log(this, "Done (list): '" + m.title + "'"
                         + (advanced ? " — next occurrence scheduled"
@@ -1399,7 +2637,7 @@ public class MainActivity extends Activity {
             AlarmScheduler.cancelDefer(this, m.id);
             MissedMissions.clear(this, m.id);
             ActivityLog.log(this, "Done (list): '" + m.title + "' — saved locally");
-            store.save(m, "done", "user", null);
+            store.save(m, "done", "aman", null);
             refreshContent();
             flashPassed();
             return false;
@@ -1424,7 +2662,7 @@ public class MainActivity extends Activity {
             }
             m.done = false;
             ActivityLog.log(this, "Reopened: '" + m.title + "'");
-            store.save(m, "reopened", "user", null);
+            store.save(m, "reopened", "aman", null);
             AlarmScheduler.schedule(this, m);
             refreshContent();
             return false;
@@ -1501,7 +2739,7 @@ public class MainActivity extends Activity {
         m.doingUntilMillis = 0;
         m.deferredUntilMillis = 0;
         AlarmScheduler.cancelDefer(this, m.id);
-        store.save(m, "reopened", "user", null);
+        store.save(m, "reopened", "aman", null);
         AlarmScheduler.schedule(this, m);
         ActivityLog.log(this, "Reopened (undo): '" + m.title + "'");
         refreshContent();
@@ -1590,7 +2828,7 @@ public class MainActivity extends Activity {
                                 if (m.isFromSheet()) {
                                     rememberRemovedSheetId(m.sheetId);
                                 }
-                                store.delete(m.id, "cancelled", "user", null);
+                                store.delete(m.id, "cancelled", "aman", null);
                                 // v0.6.1: a voice note's audio file goes
                                 // away with its mission — unless Anton
                                 // hasn't acknowledged it yet (delete-on-
@@ -2051,7 +3289,7 @@ public class MainActivity extends Activity {
                     Mission m = new Mission(store.nextId(), title, 0);
                     m.list = list;
                     if (!note.isEmpty()) m.details = note;
-                    store.save(m, "created", "user", null);
+                    store.save(m, "created", "aman", null);
                     completePotentialConversion(m);
                     ActivityLog.log(MainActivity.this,
                             "Added (no deadline): '" + title + "'");
@@ -2377,6 +3615,55 @@ public class MainActivity extends Activity {
         });
         form.addView(stop);
 
+        // v0.8 §5 long-form: pause/resume while recording (the
+        // recorder never ends on a speech pause), and a switch from
+        // short dictation to a long recording.
+        if (voiceCaptureMode == VOICE_RECORDING) {
+            final Button pauseBtn = UiKit.secondaryButton(this,
+                    voicePaused ? "Resume" : "Pause");
+            LinearLayout.LayoutParams pauseLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            pauseLp.topMargin = dp(8);
+            pauseBtn.setLayoutParams(pauseLp);
+            pauseBtn.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (voicePaused) resumeVoiceRecording();
+                    else pauseVoiceRecording();
+                    pauseBtn.setText(voicePaused ? "Resume" : "Pause");
+                    if (voiceStatusText != null) {
+                        voiceStatusText.setText(voicePaused
+                                ? "Paused — tap Resume to keep going"
+                                : getString(R.string.voice_recording_status));
+                    }
+                }
+            });
+            form.addView(pauseBtn);
+        } else if (voiceCaptureMode == VOICE_LISTENING) {
+            Button longForm = UiKit.secondaryButton(this,
+                    "Switch to long recording");
+            LinearLayout.LayoutParams lfLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            lfLp.topMargin = dp(8);
+            longForm.setLayoutParams(lfLp);
+            longForm.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    stopVoiceCapture();
+                    startLongFormRecording();
+                }
+            });
+            form.addView(longForm);
+            TextView longHint = new TextView(this);
+            longHint.setText("Dictation stops when you pause speaking. "
+                    + "Long recording keeps going until you tap Stop.");
+            longHint.setTextColor(UiKit.MUTED);
+            longHint.setTextSize(13);
+            longHint.setGravity(Gravity.CENTER);
+            longHint.setPadding(0, dp(8), 0, 0);
+            form.addView(longHint);
+        }
+
         Button cancel = UiKit.secondaryButton(this,
                 getString(R.string.cancel));
         LinearLayout.LayoutParams cxlp = new LinearLayout.LayoutParams(
@@ -2454,7 +3741,7 @@ public class MainActivity extends Activity {
             voiceCaptureMode = VOICE_IDLE;
             if (voiceRecordingMission != null) {
                 store.delete(voiceRecordingMission.id,
-                        "cancelled", "user", null);
+                        "cancelled", "aman", null);
                 deleteVoiceAudioFile(voiceRecordingMission.id);
                 voiceRecordingMission = null;
                 voiceRecordingPath = null;
@@ -2665,7 +3952,7 @@ public class MainActivity extends Activity {
                 }
                 Mission m = new Mission(store.nextId(), text, 0);
                 m.list = chosenList[0];
-                store.save(m, "created", "user", null);
+                store.save(m, "created", "aman", null);
                 recordVoiceNoteEvent(m.id, text, elapsedSec);
                 ActivityLog.log(MainActivity.this,
                         "Added by voice (no deadline): '" + text + "'");
@@ -2725,7 +4012,7 @@ public class MainActivity extends Activity {
      * the payload; the mission itself is created via MissionStore. */
     private void recordVoiceNoteEvent(long missionId, String transcript,
                                       long durationSec) {
-        Outbox.record(this, missionId, "voice_note", "user",
+        Outbox.record(this, missionId, "voice_note", "aman",
                 OutboxPolicy.obj(
                         OutboxPolicy.pair(VoiceNotes.PAYLOAD_TRANSCRIPT,
                                 transcript),
@@ -2746,7 +4033,7 @@ public class MainActivity extends Activity {
             Mission m = new Mission(store.nextId(),
                     getString(R.string.voice_note_title), 0);
             m.list = "Personal";
-            store.save(m, "created", "user", null);
+            store.save(m, "created", "aman", null);
             File dir = new File(getFilesDir(), VoiceNotes.VOICE_DIR);
             if (!dir.exists()) dir.mkdirs();
             File out = new File(dir, VoiceNotes.audioFileName(m.id));
@@ -2762,6 +4049,8 @@ public class MainActivity extends Activity {
             voiceRecorder = rec;
             voiceCaptureMode = VOICE_RECORDING;
             voiceCaptureStartMillis = SystemClock.elapsedRealtime();
+            voiceAccumulatedSec = 0;
+            voicePaused = false;
             showVoiceRecordingSheet(statusNote != null ? statusNote
                     : getString(R.string.voice_recording_status));
             ActivityLog.log(this,
@@ -2782,12 +4071,15 @@ public class MainActivity extends Activity {
      * when sync lands" toast is gone (v0.6.1). */
     private void stopAudioRecording() {
         if (voiceRecorder == null) return;
-        long durationSec = (SystemClock.elapsedRealtime()
-                - voiceCaptureStartMillis) / 1000;
+        long durationSec = VoiceSession.elapsedSeconds(
+                voiceAccumulatedSec, voiceCaptureStartMillis,
+                SystemClock.elapsedRealtime());
         try { voiceRecorder.stop(); } catch (Exception ignored) {}
         releaseVoiceRecorder();
         dismissVoiceRecordingSheet();
         voiceCaptureMode = VOICE_IDLE;
+        voicePaused = false;
+        voiceAccumulatedSec = 0;
         final Mission m = voiceRecordingMission;
         final String path = voiceRecordingPath;
         voiceRecordingMission = null;
@@ -2796,6 +4088,105 @@ public class MainActivity extends Activity {
             showVoiceAudioConfirmSheet(m, path, durationSec);
         }
         refreshContent();
+    }
+
+    /** Long-form recording (v0.8 §5): straight to MediaRecorder,
+     * no SpeechRecognizer — it never ends on a speech pause. Tap
+     * to start, explicit stop, pause/resume, 10-minute cap. */
+    private void startLongFormRecording() {
+        if (Build.VERSION.SDK_INT >= 23
+                && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                        != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                    new String[]{android.Manifest.permission.RECORD_AUDIO},
+                    REQ_RECORD_AUDIO);
+            return;
+        }
+        startAudioFallbackRecording(
+                "Long recording — speak as long as you need, tap Stop when done");
+    }
+
+    /** Pause the MediaRecorder (API 24+, minSdk 26). The elapsed
+     * time freezes — pauses never count toward the recording. */
+    private void pauseVoiceRecording() {
+        if (voiceRecorder == null || voiceCaptureMode != VOICE_RECORDING
+                || voicePaused) return;
+        try {
+            voiceRecorder.pause();
+            voiceAccumulatedSec = VoiceSession.elapsedSeconds(
+                    voiceAccumulatedSec, voiceCaptureStartMillis,
+                    SystemClock.elapsedRealtime());
+            voiceCaptureStartMillis = 0;
+            voicePaused = true;
+            voiceTimerHandler.removeCallbacks(voiceTimerTick);
+            if (voicePulse != null) voicePulse.pause();
+        } catch (Exception e) {
+            Toast.makeText(this, "Pause failed: " + e.getMessage(),
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** Resume after a pause. */
+    private void resumeVoiceRecording() {
+        if (voiceRecorder == null || voiceCaptureMode != VOICE_RECORDING
+                || !voicePaused) return;
+        try {
+            voiceRecorder.resume();
+            voiceCaptureStartMillis = SystemClock.elapsedRealtime();
+            voicePaused = false;
+            voiceTimerHandler.post(voiceTimerTick);
+            if (voicePulse != null) voicePulse.resume();
+        } catch (Exception e) {
+            Toast.makeText(this, "Resume failed: " + e.getMessage(),
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** Upload the recorded bytes to POST /voice (v0.8 §5) on a
+     * background thread. The local file is kept until Anton's ack
+     * arrives via /sync (delete-on-ack) — send alone never deletes
+     * it. Returns nothing; the result is logged + toasted. */
+    private void uploadVoiceBytes(final String eventId, final long missionId,
+                                  final String audioPath,
+                                  final long durationSec) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    java.io.File f = new java.io.File(audioPath);
+                    byte[] bytes = new byte[(int) f.length()];
+                    java.io.FileInputStream in =
+                            new java.io.FileInputStream(f);
+                    try {
+                        int read = 0;
+                        int n;
+                        while (read < bytes.length
+                                && (n = in.read(bytes, read,
+                                        bytes.length - read)) > 0) {
+                            read += n;
+                        }
+                    } finally {
+                        in.close();
+                    }
+                    final boolean ok = WorkerSyncClient.uploadVoice(
+                            MainActivity.this, eventId, missionId,
+                            durationSec, bytes);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(MainActivity.this,
+                                    ok ? "Voice note uploaded — waiting for Anton"
+                                            : "Voice note saved locally — will upload when sync lands",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                    ActivityLog.log(MainActivity.this,
+                            "Voice upload " + (ok ? "ok" : "queued")
+                                    + ": " + eventId);
+                } catch (Exception e) {
+                    android.util.Log.w("MainActivity",
+                            "voice upload failed: " + e);
+                }
+            }
+        }).start();
     }
 
     /** Confirm sheet for a recorded audio note: duration, Play back,
@@ -2873,8 +4264,11 @@ public class MainActivity extends Activity {
                 // v0.6.1 delete-on-ack: the event carries the file
                 // path + duration + delete_on_ack=true. The file is
                 // deleted ONLY when Anton's ack lands (M4) — never
-                // on send alone.
-                Outbox.record(MainActivity.this, m.id, "voice_note", "user",
+                // on send alone. v0.8: the bytes are ALSO uploaded
+                // to POST /voice with the event id (idempotency key)
+                // — the file is the local copy, not the delivery.
+                String eventId = Outbox.record(MainActivity.this, m.id,
+                        "voice_note", "aman",
                         OutboxPolicy.obj(
                                 OutboxPolicy.pair(
                                         VoiceNotes.PAYLOAD_AUDIO_FILE,
@@ -2887,6 +4281,7 @@ public class MainActivity extends Activity {
                                 OutboxPolicy.pairBool(
                                         VoiceNotes.PAYLOAD_DELETE_ON_ACK,
                                         true)));
+                uploadVoiceBytes(eventId, m.id, audioPath, durationSec);
                 ActivityLog.log(MainActivity.this,
                         "Voice note saved: mission " + m.id
                                 + " (" + durationSec + "s)");
@@ -2910,7 +4305,7 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) {
                 stopVoicePlayback();
                 deleteVoiceAudioFile(m.id);
-                store.delete(m.id, "cancelled", "user", null);
+                store.delete(m.id, "cancelled", "aman", null);
                 sheet.dialog.dismiss();
                 refreshContent();
                 startVoiceCapture();
@@ -2930,7 +4325,7 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) {
                 stopVoicePlayback();
                 deleteVoiceAudioFile(m.id);
-                store.delete(m.id, "cancelled", "user", null);
+                store.delete(m.id, "cancelled", "aman", null);
                 sheet.dialog.dismiss();
                 refreshContent();
             }
@@ -3095,7 +4490,7 @@ public class MainActivity extends Activity {
                                                     due.getTimeInMillis();
                                             m.occurrenceIndex = 1;
                                         }
-                                        store.save(m, "created", "user", null);
+                                        store.save(m, "created", "aman", null);
                                         completePotentialConversion(m);
                                         // v0.6: a voice "Add with time"
                                         // mission carries its transcript

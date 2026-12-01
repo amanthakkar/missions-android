@@ -19,10 +19,12 @@ import android.util.Log;
  *    "series complete" note.
  *  - skipOccurrence: "Skip this one" — writes occurrence_skipped,
  *    schedules the next, no failure.
- *  - failOccurrence: the 3rd snooze on the current occurrence.
- *    Failure is per-occurrence: the streak grows, the FAILED
- *    overlay plays, and the next occurrence still fires on
- *    schedule. The series itself is never killed by one bad day.
+ *  - missOccurrence: the current occurrence's start arrived while
+ *    it was still uncompleted (deadline-miss sweep, §1 v0.8).
+ *    The miss is per-occurrence: the streak grows and the next
+ *    occurrence still fires on schedule. The series itself is
+ *    never killed by one bad day. Snoozing NEVER misses an
+ *    occurrence — only time passing does.
  */
 public final class OccurrenceFlow {
     private static final String TAG = "OccurrenceFlow";
@@ -109,7 +111,7 @@ public final class OccurrenceFlow {
             AlarmScheduler.cancel(ctx, m.id);
             AlarmScheduler.cancelDoingCheck(ctx, m.id);
             AlarmScheduler.cancelDefer(ctx, m.id);
-            store.save(m, "done", "user",
+            store.save(m, "done", "aman",
                     OutboxPolicy.obj(
                             OutboxPolicy.pair("series", "complete"),
                             OutboxPolicy.pair("occurrence", "skipped")),
@@ -117,7 +119,7 @@ public final class OccurrenceFlow {
             return false;
         }
         advanceTo(ctx, m, next);
-        store.save(m, "occurrence_skipped", "user",
+        store.save(m, "occurrence_skipped", "aman",
                 OutboxPolicy.obj(
                         OutboxPolicy.pairLong("next", next.startMillis)),
                 skippedId);
@@ -125,49 +127,56 @@ public final class OccurrenceFlow {
     }
 
     /**
-     * Fail the current occurrence (3rd snooze). The streak grows,
-     * the FAILED overlay plays, and the next occurrence is
-     * scheduled — the series survives. Returns true when a next
-     * occurrence was scheduled; false when the series ended (the
-     * mission is then done). Callers read m.failedStreak to decide
-     * whether the series is neglected.
+     * Miss the current occurrence: its start arrived while it was
+     * still uncompleted (deadline-miss sweep, §1 v0.8). The streak
+     * grows and the next occurrence is scheduled — the series
+     * survives. Returns true when a next occurrence was scheduled;
+     * false when the series ended (the mission is then done).
+     * Callers read m.failedStreak to decide whether the series is
+     * neglected (3 in a row → blocked-mission path, not a FAILED
+     * stamp). The event is "occurrence_missed", not "failed":
+     * snoozing never fails anything anymore.
      */
-    public static boolean failOccurrence(Context ctx, Mission m) {
+    public static boolean missOccurrence(Context ctx, Mission m) {
         if (!m.isRecurring()) return false;
         MissionStore store = new MissionStore(ctx);
-        String failedId = m.occurrenceId();
+        String missedId = m.occurrenceId();
         m.failedStreak++;
-        int delays = m.delayCount;
         Recurrence.Rule rule = Recurrence.parse(m.recurrence);
         Recurrence.Next next = Recurrence.nextOccurrence(rule,
                 m.occurrenceStartMillis, m.occurrenceIndex,
                 System.currentTimeMillis());
         if (next == null) {
             m.done = true;
-            m.failed = true;
+            m.failed = false;
             m.delayCount = 0;
             m.doingUntilMillis = 0;
             m.deferredUntilMillis = 0;
             AlarmScheduler.cancel(ctx, m.id);
             AlarmScheduler.cancelDoingCheck(ctx, m.id);
             AlarmScheduler.cancelDefer(ctx, m.id);
-            store.save(m, "failed", "user",
+            store.save(m, "occurrence_missed", "aman",
                     OutboxPolicy.obj(
-                            OutboxPolicy.pairLong("delay", delays),
-                            OutboxPolicy.pair("series", "complete")),
-                    failedId);
+                            OutboxPolicy.pair("series", "complete"),
+                            OutboxPolicy.pairLong("failed_streak", m.failedStreak)),
+                    missedId);
             return false;
         }
-        // The failure belongs to the finished occurrence; the new
+        // The miss belongs to the finished occurrence; the new
         // occurrence starts fresh (delayCount 0, not failed).
         m.failed = false;
         advanceTo(ctx, m, next);
-        store.save(m, "failed", "user",
+        store.save(m, "occurrence_missed", "aman",
                 OutboxPolicy.obj(
-                        OutboxPolicy.pairLong("delay", delays),
                         OutboxPolicy.pairLong("failed_streak", m.failedStreak)),
-                failedId);
+                missedId);
         return true;
+    }
+
+    /** Legacy name — delegates to missOccurrence. Kept so older
+     * callers keep compiling; new code calls missOccurrence. */
+    public static boolean failOccurrence(Context ctx, Mission m) {
+        return missOccurrence(ctx, m);
     }
 
     /**
@@ -187,7 +196,7 @@ public final class OccurrenceFlow {
         advanceTo(ctx, m, next);
         m.done = false;
         m.blockedReason = null;
-        store.save(m, "reopened", "user",
+        store.save(m, "reopened", "aman",
                 OutboxPolicy.obj(
                         OutboxPolicy.pairLong("next", next.startMillis)),
                 null);
@@ -195,10 +204,14 @@ public final class OccurrenceFlow {
     }
 
     /** Point the mission at the next occurrence and re-arm its
-     * alarm. Shared by complete/skip/fail. */
+     * alarm. Shared by complete/skip/miss. v0.8: the occurrence
+     * start is the next (and first) reminder; the legacy `due`
+     * follows via syncLegacyDue on save. */
     private static void advanceTo(Context ctx, Mission m, Recurrence.Next next) {
         m.occurrenceStartMillis = next.startMillis;
         m.occurrenceIndex += next.steps;
+        m.nextReminderMillis = next.startMillis;
+        m.firstReminderMillis = next.startMillis;
         m.dueMillis = next.startMillis;
         m.delayCount = 0;
         m.failed = false;

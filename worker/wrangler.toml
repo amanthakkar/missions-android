@@ -16,3 +16,8 @@ preview_id = "YOUR_KV_NAMESPACE_ID"
 #   ANTON_TOKEN                shared secret for Anton-side calls (/acks)
 #   SPREADSHEET_ID             the Missions workbook id (Sheets seam)
 #   GOOGLE_SERVICE_ACCOUNT_JSON  service-account JSON (Sheets seam; optional)
+#   PRODUCER_TOKENS            (v0.8) JSON object mapping producer token ->
+#                              {"producer": "<name>", "capabilities": [...]}.
+#                              Capabilities: propose, create, monitor, context.
+#                              See worker/README.md for shape + rotation.
+#                              Revocation = remove the token and re-put.

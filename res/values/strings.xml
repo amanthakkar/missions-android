@@ -57,6 +57,8 @@
     <string name="back">‹ Back</string>
     <string name="tab_lists">Lists</string>
     <string name="tab_calendar">Calendar</string>
+    <string name="tab_home">Home</string>
+    <string name="tab_radar">Radar</string>
     <string name="tab_profile">Profile</string>
     <string name="tab_potential">Potential</string>
     <string name="new_mission">New mission</string>

@@ -26,14 +26,14 @@ public class WorkerSyncTest {
     public static void main(String[] args) {
         // 1. Event serialisation: idempotency key + all fields.
         MissionEvent e = new MissionEvent(
-                "evt-uuid-123", 42L, "done", "user", 1796000000000L,
+                "evt-uuid-123", 42L, "done", "aman", 1796000000000L,
                 "{\"reason\":\"test\"}");
         String json = WorkerSync.eventJson(e);
         check("event JSON carries the client UUID idempotency key",
                 json.contains("\"event_id\":\"evt-uuid-123\""));
         check("event JSON carries type/actor/mission/client_time",
                 json.contains("\"type\":\"done\"")
-                        && json.contains("\"actor\":\"user\"")
+                        && json.contains("\"actor\":\"aman\"")
                         && json.contains("\"mission_id\":42")
                         && json.contains("\"client_time\":1796000000000"));
         check("event JSON keeps the payload object (not stringified)",
@@ -41,7 +41,7 @@ public class WorkerSyncTest {
 
         // 2. Batch payload: device token + events array.
         MissionEvent e2 = new MissionEvent(
-                "evt-uuid-456", 43L, "snoozed", "user", 1796000001000L, null);
+                "evt-uuid-456", 43L, "snoozed", "aman", 1796000001000L, null);
         String batch = WorkerSync.eventsPayload("tok-abc",
                 Arrays.asList(e, e2));
         check("batch carries the device token",

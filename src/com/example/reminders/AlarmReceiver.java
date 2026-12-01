@@ -59,6 +59,11 @@ public class AlarmReceiver extends BroadcastReceiver {
         Mission m = store.loadById(missionId);
         if (m == null || m.done) return;
 
+        // v0.8 §1: an alarm firing is a natural sweep point — a hard
+        // deadline that passed while the phone was asleep is caught
+        // here (and again on app open in MainActivity).
+        runDeadlineSweep(ctx);
+
         if (defer) {
             // Emergency-defer re-fire: the 10 minutes are up. A stale
             // defer alarm (fired early) is ignored.
@@ -104,6 +109,55 @@ public class AlarmReceiver extends BroadcastReceiver {
     }
 
     /**
+     * Deadline-miss sweep (v0.8 §1): hard deadlines that passed
+     * while the app was closed. Non-recurring missions become
+     * FAILED (event "failed", reason "deadline_missed") — snoozing
+     * never does this. Recurring occurrences are recorded as missed
+     * and the series advances. Idempotent: already-failed/done
+     * missions are skipped. Returns how many missions changed.
+     */
+    public static int runDeadlineSweep(Context ctx) {
+        MissionStore store = new MissionStore(ctx);
+        DeadlineCheck.Result r = DeadlineCheck.sweep(
+                store.loadAll(), System.currentTimeMillis());
+        int changed = 0;
+        for (Mission m : r.deadlineMissed) {
+            m.failed = true;
+            store.save(m, "failed", "system",
+                    OutboxPolicy.obj(
+                            OutboxPolicy.pair("reason", "deadline_missed")));
+            ActivityLog.log(ctx, "MISSION FAILED (deadline missed): '"
+                    + m.title + "' — kept on list");
+            changed++;
+        }
+        for (Mission m : r.occurrenceMissed) {
+            OccurrenceFlow.missOccurrence(ctx, m);
+            ActivityLog.log(ctx, "Occurrence missed: '" + m.title
+                    + "' — failed streak " + m.failedStreak);
+            changed++;
+        }
+        return changed;
+    }
+
+    /** v0.8 §7: DND respect. True when Do Not Disturb is fully on
+     * (all interruptions suppressed) and the owner kept the default
+     * "respect DND" setting. Flexible missions become notifications
+     * under DND; hard-deadline missions still pop up. */
+    public static boolean dndSuppressesPopup(Context ctx, Mission m) {
+        if (m == null || m.hardDeadlineMillis > 0) return false;
+        if (!Prefs.respectDnd(ctx)) return false;
+        try {
+            NotificationManager nm = (NotificationManager)
+                    ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return false;
+            return nm.getCurrentInterruptionFilter()
+                    == NotificationManager.INTERRUPTION_FILTER_NONE;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
      * Enqueue the fired mission, then show it — unless a popup is
      * already on screen, in which case it waits with its own
      * notification and reopens in FIFO order.
@@ -124,6 +178,14 @@ public class AlarmReceiver extends BroadcastReceiver {
         if (PendingQueue.isPopupVisible(ctx)) {
             ActivityLog.log(ctx, "Mission due: '" + m.title
                     + "' — queued behind the open popup");
+            postPendingNotification(ctx, m);
+            return;
+        }
+        // v0.8 §7: DND — flexible missions wait as a notification,
+        // hard deadlines still pop up.
+        if (dndSuppressesPopup(ctx, m)) {
+            ActivityLog.log(ctx, "Mission due: '" + m.title
+                    + "' — DND on, notification instead of popup");
             postPendingNotification(ctx, m);
             return;
         }
@@ -180,8 +242,31 @@ public class AlarmReceiver extends BroadcastReceiver {
                 .setContentText(m.title)
                 .setContentIntent(pi)
                 .setAutoCancel(true)
+                // v0.8 §4: actionable from the notification itself —
+                // and from a Galaxy Watch mirroring it.
+                .addAction(new Notification.Action.Builder(
+                        android.R.drawable.checkbox_on_background,
+                        "Done", actionIntent(ctx, m.id,
+                                NotificationActionReceiver.ACTION_DONE)).build())
+                .addAction(new Notification.Action.Builder(
+                        android.R.drawable.ic_menu_recent_history,
+                        "Snooze 1h", actionIntent(ctx, m.id,
+                                NotificationActionReceiver.ACTION_SNOOZE)).build())
                 .build();
         nm.notify((int) m.id, n);
+    }
+
+    /** PendingIntent for a notification action (Done / Snooze). */
+    private static PendingIntent actionIntent(Context ctx, long missionId,
+                                              String action) {
+        Intent i = new Intent(ctx, NotificationActionReceiver.class);
+        i.setAction(action);
+        i.putExtra(NotificationActionReceiver.EXTRA_MISSION_ID, missionId);
+        int code = (int) missionId
+                + (NotificationActionReceiver.ACTION_DONE.equals(action)
+                        ? 4_000_000 : 5_000_000);
+        return PendingIntent.getBroadcast(ctx, code, i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
     /**
@@ -208,6 +293,15 @@ public class AlarmReceiver extends BroadcastReceiver {
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .setAutoCancel(false)
+                // v0.8 §4: same actions as the fallback notification.
+                .addAction(new Notification.Action.Builder(
+                        android.R.drawable.checkbox_on_background,
+                        "Done", actionIntent(ctx, m.id,
+                                NotificationActionReceiver.ACTION_DONE)).build())
+                .addAction(new Notification.Action.Builder(
+                        android.R.drawable.ic_menu_recent_history,
+                        "Snooze 1h", actionIntent(ctx, m.id,
+                                NotificationActionReceiver.ACTION_SNOOZE)).build())
                 .build();
         nm.notify((int) m.id + PENDING_NOTIF_ID_OFFSET, n);
     }

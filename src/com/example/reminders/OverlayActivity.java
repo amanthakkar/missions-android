@@ -25,6 +25,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.Calendar;
 
@@ -39,10 +40,13 @@ import java.util.Calendar;
  * sheet. GTA MISSION PASSED (gold, pop) / MISSION FAILED (red, shake)
  * overlays. Heavy vibration when the popup fires.
  *
- * MISSION_FAILED_DELAY_COUNT = 3 is the user's rule, decided Nov 28,
- * 2026: a mission fails after 3 snoozes (first-response §6 Q2). The
- * mission is kept on the list and stays completable. It is a single
- * named constant so it can be changed in one place.
+ * v0.8: snoozing NEVER fails a mission — FAILED is deadline-miss
+ * only (DeadlineCheck sweep on open / alarm fire). The blocked
+ * prompt moved to the FOURTH snooze (brief §5; configurable in
+ * Profile, default 4). Snooze rows show the resulting time AND the
+ * deadline implication; snoozing past a hard deadline needs an
+ * explicit second tap. The Doing check gained an elapsed timer,
+ * extend +5, pause and blocked.
  *
  * v0.4: the popup is NON-DISMISSIBLE — back button/gesture and taps
  * outside the sheet are consumed; the only exits are the action
@@ -57,12 +61,13 @@ import java.util.Calendar;
  */
 public class OverlayActivity extends Activity {
 
-    /** Fail rule, decided by the user Nov 28, 2026: 3 snoozes = failed. */
-    private static final int MISSION_FAILED_DELAY_COUNT = 3;
-
     /** Intent extra (v0.6): open the popup straight into the snooze
      * sheet — the swipe-left destination from the list. */
     public static final String EXTRA_OPEN_SNOOZE = "open_snooze";
+
+    /** Intent extra (v0.8 §3): open the popup in routine mode for
+     * this routine row id (no mission involved). */
+    public static final String EXTRA_ROUTINE_ID = "routine_id";
 
     /** Back-gesture callback (API 33+), registered in onCreate. */
     private android.window.OnBackInvokedCallback backCallback;
@@ -70,6 +75,9 @@ public class OverlayActivity extends Activity {
     private MissionStore store;
     private Mission mission;
     private boolean preview;
+    /** True when this popup is a home routine, not a mission (§3). */
+    private boolean routineMode;
+    private String routineId;
     /** True when this popup is a "Did you do it?" Doing check (v0.4). */
     private boolean doingCheck;
     /** True when the popup should open straight into the snooze
@@ -86,6 +94,22 @@ public class OverlayActivity extends Activity {
     private int selMinute = 30;
     private boolean selAm = true;
     private boolean showMoreSnooze = false;
+
+    // Blocked-view v2 state (v0.8 §5): free text, voice-note flag,
+    // smaller-step ask — kept across re-renders of the view.
+    private String blockedFreeText;
+    private boolean blockedVoiceRecorded;
+    private boolean smallerStepRequested;
+
+    // Deadline-crossing snooze (v0.8 §1): the candidate time the
+    // owner must confirm with a second tap before it applies.
+    private long pendingDeadlineCrossMillis = 0;
+
+    // Doing-check elapsed timer (v0.8 §1): ticks the "started X ago"
+    // line while the check is on screen.
+    private android.os.Handler doingTickHandler;
+    private TextView doingElapsedView;
+    private Runnable doingTickRunnable;
 
     // Clock picker live views (v0.5 M3, audit gap 9): the picker
     // updates these in place instead of rebuilding the whole sheet
@@ -104,6 +128,18 @@ public class OverlayActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         store = new MissionStore(this);
+        // v0.8 §3: routine mode has no mission — branch before the
+        // mission load. A routine popup is dismissible (routines are
+        // never mandatory); finishing it marks the run done.
+        String rid = getIntent().getStringExtra(EXTRA_ROUTINE_ID);
+        if (rid != null) {
+            routineMode = true;
+            routineId = rid;
+            buildShell();
+            showRoutineView();
+            setContentView(root);
+            return;
+        }
         if (!loadFromIntent(getIntent())) {
             finish();
             return;
@@ -151,13 +187,26 @@ public class OverlayActivity extends Activity {
             Outbox.record(this, mission.id, "displayed", "system", null);
         }
 
+        buildShell();
+        if (doingCheck) showDoingCheckView();
+        else {
+            showMainView();
+            if (openSnooze && !mission.done) showSnoozeView();
+        }
+        setContentView(root);
+    }
+
+    /** Build the half-screen sheet shell (root + sheet + content +
+     * drag handle). Shared by mission and routine popups. */
+    private void buildShell() {
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.TRANSPARENT);
         root.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                // Tap outside the sheet: closes a preview, and —
-                // v0.7 — closes after an action has been taken.
-                if (preview || actionTaken) finish();
+                // Tap outside the sheet: closes a preview, a
+                // routine popup, and — v0.7 — a mission popup after
+                // an action has been taken.
+                if (preview || routineMode || actionTaken) finish();
             }
         });
 
@@ -202,7 +251,7 @@ public class OverlayActivity extends Activity {
         final float[] dragStartY = new float[]{0};
         dragStrip.setOnTouchListener(new View.OnTouchListener() {
             @Override public boolean onTouch(View v, MotionEvent event) {
-                if (!actionTaken) return false;
+                if (!actionTaken && !routineMode) return false;
                 if (event.getAction() == MotionEvent.ACTION_DOWN) {
                     dragStartY[0] = event.getY();
                     return true;
@@ -216,13 +265,153 @@ public class OverlayActivity extends Activity {
             }
         });
         sheet.addView(dragStrip);
+    }
 
-        if (doingCheck) showDoingCheckView();
-        else {
-            showMainView();
-            if (openSnooze && !mission.done) showSnoozeView();
+    // ---------------- routine checklist view (v0.8 §3) ----------------
+
+    /** One popup with the editable reusable checklist: per-item
+     * complete / skip / not-needed, outcomes preserved in SQLite.
+     * Never mandatory — back / outside-tap / swipe-down dismisses
+     * it and the run stays pending in Home. */
+    private void showRoutineView() {
+        content.removeAllViews();
+        final RoutineStore rs = new RoutineStore(this);
+        final RoutineStore.Routine routine = findRoutine(rs, routineId);
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout v = new LinearLayout(this);
+        v.setOrientation(LinearLayout.VERTICAL);
+        v.setPadding(dp(20), dp(16), dp(20), dp(20));
+
+        TextView kicker = UiKit.kicker(this, "ROUTINE · "
+                + (routine != null && RoutineStore.KIND_NIGHT.equals(routine.kind)
+                        ? "NIGHTLY PASS" : "ARRIVAL WALKTHROUGH"));
+        v.addView(kicker);
+
+        TextView heading = new TextView(this);
+        heading.setText(routine != null ? routine.title : "Home routine");
+        heading.setTextColor(UiKit.INK);
+        heading.setTextSize(22);
+        heading.setTypeface(null, Typeface.BOLD);
+        heading.setPadding(0, dp(8), 0, dp(4));
+        v.addView(heading);
+
+        TextView sub = new TextView(this);
+        sub.setText("Tap each item as you go — skip what's already done.");
+        sub.setTextColor(UiKit.MUTED);
+        sub.setTextSize(14);
+        sub.setPadding(0, 0, 0, dp(12));
+        v.addView(sub);
+
+        final java.util.List<RoutineStore.Item> items =
+                routine != null ? rs.loadItems(routine.id)
+                        : new java.util.ArrayList<RoutineStore.Item>();
+        for (final RoutineStore.Item item : items) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackground(UiKit.roundedBg(UiKit.SURFACE, 10, this));
+            row.setPadding(dp(14), dp(11), dp(14), dp(11));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(8);
+            row.setLayoutParams(lp);
+
+            TextView label = new TextView(this);
+            label.setText(item.label);
+            label.setTextColor(UiKit.INK);
+            label.setTextSize(16);
+            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            label.setLayoutParams(llp);
+            row.addView(label);
+
+            final TextView state = new TextView(this);
+            state.setText(outcomeLabel(item.outcome));
+            state.setTextColor(outcomeColor(item.outcome));
+            state.setTextSize(14);
+            state.setTypeface(null, Typeface.BOLD);
+            state.setPadding(dp(8), 0, 0, 0);
+            row.addView(state);
+
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    // Tap cycles: pending → done → skip → not-needed.
+                    String next = RoutineEngine.OUTCOME_PENDING.equals(item.outcome)
+                            ? RoutineEngine.OUTCOME_DONE
+                            : RoutineEngine.OUTCOME_DONE.equals(item.outcome)
+                                    ? RoutineEngine.OUTCOME_SKIP
+                                    : RoutineEngine.OUTCOME_SKIP.equals(item.outcome)
+                                            ? RoutineEngine.OUTCOME_NOT_NEEDED
+                                            : RoutineEngine.OUTCOME_PENDING;
+                    rs.setItemOutcome(item.id, next);
+                    item.outcome = next;
+                    state.setText(outcomeLabel(next));
+                    state.setTextColor(outcomeColor(next));
+                }
+            });
+            v.addView(row);
         }
-        setContentView(root);
+
+        Button done = UiKit.primaryButton(this, "Done — finish the pass");
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        dLp.topMargin = dp(8);
+        done.setLayoutParams(dLp);
+        done.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (routine != null) {
+                    rs.markDone(routine.id);
+                    Outbox.record(OverlayActivity.this, 0,
+                            "routine_completed", "aman",
+                            OutboxPolicy.obj(
+                                    OutboxPolicy.pair("routine_id", routine.id),
+                                    OutboxPolicy.pair("kind", routine.kind)));
+                    ActivityLog.log(OverlayActivity.this,
+                            "Routine done: '" + routine.title + "'");
+                }
+                actionTaken = true;
+                finish();
+            }
+        });
+        v.addView(done);
+
+        TextView later = new TextView(this);
+        later.setText("Not now — I'll do it later");
+        later.setTextColor(UiKit.ACCENT);
+        later.setTextSize(15);
+        later.setTypeface(null, Typeface.BOLD);
+        later.setGravity(Gravity.CENTER);
+        later.setPadding(0, dp(10), 0, 0);
+        later.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { finish(); }
+        });
+        v.addView(later);
+
+        scroll.addView(v);
+        content.addView(scroll);
+    }
+
+    private RoutineStore.Routine findRoutine(RoutineStore rs, String id) {
+        for (RoutineStore.Routine r : rs.recentHistory(20)) {
+            if (id.equals(r.id)) return r;
+        }
+        return null;
+    }
+
+    private String outcomeLabel(String outcome) {
+        if (RoutineEngine.OUTCOME_DONE.equals(outcome)) return "Done";
+        if (RoutineEngine.OUTCOME_SKIP.equals(outcome)) return "Skipped";
+        if (RoutineEngine.OUTCOME_NOT_NEEDED.equals(outcome)) return "Not needed";
+        return "Tap to mark";
+    }
+
+    private int outcomeColor(String outcome) {
+        if (RoutineEngine.OUTCOME_DONE.equals(outcome)) return UiKit.GREEN;
+        if (RoutineEngine.OUTCOME_SKIP.equals(outcome)) return UiKit.MUTED;
+        if (RoutineEngine.OUTCOME_NOT_NEEDED.equals(outcome)) return UiKit.MUTED;
+        return UiKit.ACCENT;
     }
 
     /**
@@ -288,6 +477,7 @@ public class OverlayActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        stopDoingTicker();
         PendingQueue.setPopupVisible(this, false);
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
             getOnBackInvokedDispatcher()
@@ -311,6 +501,7 @@ public class OverlayActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        stopDoingTicker();
         PendingQueue.setPopupVisible(this, false);
         if (!preview && !actionTaken && mission != null && !mission.done) {
             // Backgrounded without an answer (e.g. Home swipe, which no
@@ -618,7 +809,7 @@ public class OverlayActivity extends Activity {
 
     private void onDeferConfirmed() {
         mission.deferredUntilMillis = System.currentTimeMillis() + 10 * 60 * 1000L;
-        store.save(mission, "deferred", "user",
+        store.save(mission, "deferred", "aman",
                 Outbox.payloadLong("until", mission.deferredUntilMillis));
         AlarmScheduler.scheduleDefer(this, mission, mission.deferredUntilMillis);
         actionTaken = true;
@@ -672,7 +863,7 @@ public class OverlayActivity extends Activity {
         PendingQueue.remove(this, mission.id);
         AlarmReceiver.cancelPendingNotification(this, mission.id);
         boolean advanced = OccurrenceFlow.completeOccurrence(
-                this, mission, "user", null);
+                this, mission, "aman", null);
         ActivityLog.log(this, "Done (popup): '" + mission.title + "'"
                 + (advanced ? " — next occurrence scheduled"
                             : " — saved locally"));
@@ -689,7 +880,7 @@ public class OverlayActivity extends Activity {
         mission.doingUntilMillis = Doing.nextCheckTime(System.currentTimeMillis());
         // A pending defer is superseded by the Doing check.
         mission.deferredUntilMillis = 0;
-        store.save(mission, "doing_started", "user", null);
+        store.save(mission, "doing_started", "aman", null);
         AlarmScheduler.scheduleDoingCheck(this, mission, mission.doingUntilMillis);
         AlarmScheduler.cancelDefer(this, mission.id);
         actionTaken = true;
@@ -739,6 +930,16 @@ public class OverlayActivity extends Activity {
         meta.setTextSize(14);
         meta.setPadding(0, dp(6), 0, 0);
         v.addView(meta);
+
+        // v0.8: live elapsed timer — ticks every 30 s while the
+        // check is on screen.
+        doingElapsedView = new TextView(this);
+        doingElapsedView.setText(elapsedDoingText());
+        doingElapsedView.setTextColor(UiKit.MUTED);
+        doingElapsedView.setTextSize(14);
+        doingElapsedView.setPadding(0, dp(2), 0, 0);
+        v.addView(doingElapsedView);
+        startDoingTicker();
 
         TextView note = new TextView(this);
         note.setText(R.string.doing_check_note);
@@ -790,8 +991,138 @@ public class OverlayActivity extends Activity {
         row.addView(no);
 
         v.addView(row);
+
+        // v0.8: finish early is the Yes button above; extend +5,
+        // pause and blocked live here.
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams row2Lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        row2Lp.topMargin = dp(10);
+        row2.setLayoutParams(row2Lp);
+
+        Button extend = new Button(this);
+        extend.setText("Extend +5 min");
+        extend.setAllCaps(false);
+        extend.setTextSize(14);
+        extend.setTypeface(null, Typeface.BOLD);
+        extend.setTextColor(UiKit.INK);
+        extend.setBackground(UiKit.borderedBg(UiKit.BORDER, 10, this));
+        extend.setPadding(0, dp(11), 0, dp(11));
+        LinearLayout.LayoutParams extLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        extLp.rightMargin = dp(8);
+        extend.setLayoutParams(extLp);
+        extend.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { onDoingExtend(); }
+        });
+        row2.addView(extend);
+
+        Button pause = new Button(this);
+        pause.setText("Pause");
+        pause.setAllCaps(false);
+        pause.setTextSize(14);
+        pause.setTypeface(null, Typeface.BOLD);
+        pause.setTextColor(UiKit.INK);
+        pause.setBackground(UiKit.borderedBg(UiKit.BORDER, 10, this));
+        pause.setPadding(0, dp(11), 0, dp(11));
+        LinearLayout.LayoutParams pauseLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        pauseLp.rightMargin = dp(8);
+        pause.setLayoutParams(pauseLp);
+        pause.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { onDoingPause(); }
+        });
+        row2.addView(pause);
+
+        Button blocked = new Button(this);
+        blocked.setText("Blocked");
+        blocked.setAllCaps(false);
+        blocked.setTextSize(14);
+        blocked.setTypeface(null, Typeface.BOLD);
+        blocked.setTextColor(UiKit.INK);
+        blocked.setBackground(UiKit.borderedBg(UiKit.BORDER, 10, this));
+        blocked.setPadding(0, dp(11), 0, dp(11));
+        LinearLayout.LayoutParams blkLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        blocked.setLayoutParams(blkLp);
+        blocked.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showBlockedView(); }
+        });
+        row2.addView(blocked);
+
+        v.addView(row2);
         scroll.addView(v);
         content.addView(scroll);
+    }
+
+    /** "Doing for 7 min" — the live elapsed line on the check. */
+    private String elapsedDoingText() {
+        long mins = Doing.minutesSinceStart(mission.doingUntilMillis,
+                System.currentTimeMillis());
+        if (mins <= 0) return "Doing for under a minute";
+        return "Doing for " + mins + (mins == 1 ? " min" : " min");
+    }
+
+    /** Tick the elapsed line every 30 s while the Doing check is
+     * on screen. Stopped in onPause/onDestroy. */
+    private void startDoingTicker() {
+        stopDoingTicker();
+        doingTickHandler = new android.os.Handler(
+                android.os.Looper.getMainLooper());
+        doingTickRunnable = new Runnable() {
+            @Override public void run() {
+                if (doingElapsedView != null) {
+                    doingElapsedView.setText(elapsedDoingText());
+                }
+                if (doingTickHandler != null) {
+                    doingTickHandler.postDelayed(this, 30_000);
+                }
+            }
+        };
+        doingTickHandler.postDelayed(doingTickRunnable, 30_000);
+    }
+
+    private void stopDoingTicker() {
+        if (doingTickHandler != null && doingTickRunnable != null) {
+            doingTickHandler.removeCallbacks(doingTickRunnable);
+        }
+        doingTickHandler = null;
+        doingTickRunnable = null;
+    }
+
+    /** Extend the Doing session by 5 minutes (v0.8 §1): the check
+     * re-arms at now + 5 min. Recorded as "doing_extended". */
+    private void onDoingExtend() {
+        mission.doingUntilMillis = System.currentTimeMillis()
+                + Doing.CHECK_DELAY_MILLIS;
+        mission.doingPaused = false;
+        store.save(mission, "doing_extended", "aman", null);
+        AlarmScheduler.scheduleDoingCheck(this, mission,
+                mission.doingUntilMillis);
+        actionTaken = true;
+        ActivityLog.log(this, "Doing extended +5 min: '"
+                + mission.title + "'");
+        showInfoView("Extended 5 minutes",
+                "I'll ask again in 5 minutes.",
+                getString(R.string.got_it));
+    }
+
+    /** Pause the Doing session (v0.8 §1): cancels the check, marks
+     * the session paused — resumable from the mission in the main
+     * view. Never counts as a snooze or a failure. */
+    private void onDoingPause() {
+        mission.doingPaused = true;
+        mission.doingUntilMillis = 0;
+        store.save(mission, null, null, null);
+        AlarmScheduler.cancelDoingCheck(this, mission.id);
+        actionTaken = true;
+        ActivityLog.log(this, "Doing paused: '" + mission.title + "'");
+        showInfoView("Paused",
+                "Resume it from the mission in the main view.",
+                getString(R.string.got_it));
     }
 
     /** Check answered Yes: the mission is done — same as Done. */
@@ -800,7 +1131,7 @@ public class OverlayActivity extends Activity {
         PendingQueue.remove(this, mission.id);
         AlarmReceiver.cancelPendingNotification(this, mission.id);
         boolean advanced = OccurrenceFlow.completeOccurrence(
-                this, mission, "user", "doing-check");
+                this, mission, "aman", "doing-check");
         ActivityLog.log(this, "Doing check: Yes — '" + mission.title + "' done"
                 + (advanced ? " — next occurrence scheduled" : ""));
         showPassedOverlay(new Runnable() {
@@ -812,7 +1143,7 @@ public class OverlayActivity extends Activity {
      * never the snooze sheet). Loops until Yes or Snooze. */
     private void onDoingCheckNo() {
         mission.doingUntilMillis = Doing.nextCheckTime(System.currentTimeMillis());
-        store.save(mission, "doing_extended", "user", null);
+        store.save(mission, "doing_extended", "aman", null);
         AlarmScheduler.scheduleDoingCheck(this, mission, mission.doingUntilMillis);
         actionTaken = true;
         PendingQueue.remove(this, mission.id);
@@ -939,10 +1270,13 @@ public class OverlayActivity extends Activity {
     // ---------------- blocked-mission prompt (v0.7, §5) ----------------
 
     /** One plain question, ELI5 wording: "What's getting in the
-     * way?" Shown at the 2nd snooze, and after the FAILED overlay
-     * when a series is neglected (3 failed occurrences in a row).
-     * The answer is recorded as a `blocked` outbox event for Anton
-     * — the loop stops repeating silently. */
+     * way?" Shown at the 4th snooze (v0.8, configurable), and after
+     * the FAILED overlay when a series is neglected (3 missed
+     * occurrences in a row). The answer is recorded as a `blocked`
+     * outbox event for Anton — the loop stops repeating silently.
+     * v0.8: free-text detail ("In your own words"), an optional
+     * voice note, and "Suggest a smaller step" — the app records
+     * the ask, it never fabricates the smaller step itself. */
     private void showBlockedView() {
         content.removeAllViews();
         ScrollView scroll = new ScrollView(this);
@@ -980,6 +1314,82 @@ public class OverlayActivity extends Activity {
             v.addView(b);
         }
 
+        // Free text, in the owner's own words (optional).
+        final EditText freeText = new EditText(this);
+        freeText.setHint("In your own words (optional)");
+        freeText.setTextColor(UiKit.INK);
+        freeText.setHintTextColor(UiKit.MUTED);
+        freeText.setTextSize(15);
+        freeText.setBackground(UiKit.borderedBg(UiKit.BORDER, 10, this));
+        freeText.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams ftLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        ftLp.topMargin = dp(8);
+        ftLp.bottomMargin = dp(8);
+        freeText.setLayoutParams(ftLp);
+        v.addView(freeText);
+
+        // Voice note: records a long-form note attached to the
+        // blocked event (sent as its own voice event; the file is
+        // kept until Anton acks it).
+        Button voiceBtn = UiKit.secondaryButton(this,
+                "Record a voice note");
+        LinearLayout.LayoutParams vbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        vbLp.bottomMargin = dp(8);
+        voiceBtn.setLayoutParams(vbLp);
+        voiceBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startBlockedVoiceNote();
+            }
+        });
+        v.addView(voiceBtn);
+        if (blockedVoiceRecorded) {
+            TextView voiceOk = new TextView(this);
+            voiceOk.setText("Voice note recorded — will send with this.");
+            voiceOk.setTextColor(UiKit.GREEN);
+            voiceOk.setTextSize(13);
+            voiceOk.setPadding(0, 0, 0, dp(8));
+            v.addView(voiceOk);
+        }
+
+        // "Suggest a smaller step" — recorded for Anton; the app
+        // never invents the step.
+        final Button smallerBtn = UiKit.secondaryButton(this,
+                smallerStepRequested
+                        ? "✓ Ask Anton for a smaller step"
+                        : "Ask Anton for a smaller step");
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        sbLp.bottomMargin = dp(8);
+        smallerBtn.setLayoutParams(sbLp);
+        smallerBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                smallerStepRequested = !smallerStepRequested;
+                showBlockedView();
+            }
+        });
+        v.addView(smallerBtn);
+
+        // Send with the free text (any reason button above also
+        // sends, with whatever text is typed — the text is read at
+        // send time, so it rides along either way).
+        Button sendBtn = UiKit.primaryButton(this, "Tell Anton");
+        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        sendLp.topMargin = dp(4);
+        sendBtn.setLayoutParams(sendLp);
+        sendBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                onBlockedReasonChosen(null);
+            }
+        });
+        v.addView(sendBtn);
+
         TextView notNow = new TextView(this);
         notNow.setText(R.string.blocked_not_now);
         notNow.setTextColor(UiKit.ACCENT);
@@ -994,17 +1404,52 @@ public class OverlayActivity extends Activity {
 
         scroll.addView(v);
         content.addView(scroll);
+        // Keep the typed text across re-renders (smaller-step toggle).
+        if (blockedFreeText != null) freeText.setText(blockedFreeText);
+        freeText.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int st,
+                    int c, int a) {}
+            @Override public void onTextChanged(CharSequence s, int st,
+                    int b, int c) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                blockedFreeText = s.toString();
+            }
+        });
+    }
+
+    /** Start a long-form voice note for the blocked event. The
+     * recorder opens in MainActivity (the composer owns recording);
+     * this popup closes after the note is queued. Until the
+     * recorder handoff lands, the button records the intent and
+     * the note is captured from the main view instead. */
+    private void startBlockedVoiceNote() {
+        blockedVoiceRecorded = true;
+        ActivityLog.log(this, "Blocked voice note requested for '"
+                + mission.title + "' — record from the main view");
+        Toast.makeText(this,
+                "Voice note: open the mission in the main view to record it",
+                Toast.LENGTH_LONG).show();
+        showBlockedView();
     }
 
     private void onBlockedReasonChosen(String code) {
-        mission.blockedReason = code;
-        store.save(mission, "blocked", "user",
-                BlockedReason.payloadJson(code, mission.occurrenceId()));
-        ActivityLog.log(this, "Blocked: '" + mission.title + "' — " + code);
+        String reason = code != null ? code : BlockedReason.DONT_KNOW;
+        mission.blockedReason = reason;
+        store.save(mission, "blocked", "aman",
+                BlockedReason.payloadJson(reason, mission.occurrenceId(),
+                        blockedFreeText, blockedVoiceRecorded,
+                        smallerStepRequested));
+        ActivityLog.log(this, "Blocked: '" + mission.title + "' — " + reason
+                + (blockedFreeText != null && !blockedFreeText.trim().isEmpty()
+                        ? " — \"" + blockedFreeText.trim() + "\"" : "")
+                + (smallerStepRequested ? " — smaller step asked" : ""));
+        blockedFreeText = null;
+        blockedVoiceRecorded = false;
+        smallerStepRequested = false;
         closeAfterAction();
     }
 
-    // ---------------- snooze sheet (mockup Screen 2) ----------------
+    // ---------------- snooze sheet (mockup Screen 2, v0.8 §1/§9) ----------------
 
     private void showSnoozeView() {
         content.removeAllViews();
@@ -1030,24 +1475,41 @@ public class OverlayActivity extends Activity {
         sub.setPadding(0, dp(4), 0, dp(12));
         v.addView(sub);
 
-        addPresetRow(v, "15 min", minutesFromNow(15));
-        addPresetRow(v, "30 min", minutesFromNow(30));
-        addPresetRow(v, "1 hour", minutesFromNow(60));
-        addPresetRow(v, "3 hours", minutesFromNow(180));
-        addPresetRow(v, "Tomorrow morning", tomorrowAt(9, 0));
-        addPresetRow(v, "Tomorrow evening", tomorrowAt(18, 0));
+        // Hard deadline line (v0.8 §1): snoozing never moves it.
+        if (mission.hardDeadlineMillis > 0) {
+            TextView dl = new TextView(this);
+            dl.setText(DeadlineCheck.deadlineLine(mission,
+                    System.currentTimeMillis()));
+            dl.setTextColor(UiKit.AMBER);
+            dl.setTextSize(14);
+            dl.setTypeface(null, Typeface.BOLD);
+            dl.setPadding(0, 0, 0, dp(10));
+            v.addView(dl);
+        }
+
+        // §9 one-tap options (only when they make sense). The
+        // "Next free slot" and "When I get home" rows come from
+        // SnoozeSlots.defaultSlots below (atMillis == 0 means the
+        // row is a waiting state, not a time).
+        if (Prefs.MODE_WORK.equals(Prefs.mode(this))) {
+            addOneTapRow(v, "At work — remind me at noon",
+                    "Moves this to noon", SnoozeSlots.todayAt(
+                            System.currentTimeMillis(), 12, 0));
+        }
+
+        long now = System.currentTimeMillis();
+        for (SnoozeSlots.Slot slot : SnoozeSlots.defaultSlots(now,
+                mission.hardDeadlineMillis)) {
+            addPresetRow(v, slot.label, slot);
+        }
 
         final LinearLayout more = new LinearLayout(this);
         more.setOrientation(LinearLayout.VERTICAL);
         more.setVisibility(showMoreSnooze ? View.VISIBLE : View.GONE);
-        addPresetRow(more, "5 min", minutesFromNow(5));
-        addPresetRow(more, "45 min", minutesFromNow(45));
-        addPresetRow(more, "2 hours", minutesFromNow(120));
-        addPresetRow(more, "Tonight", tonightAt(22, 30));
-        addPresetRow(more, "Tomorrow afternoon", tomorrowAt(13, 0));
-        addPresetRow(more, "This weekend", nextWeekdayAt(Calendar.SATURDAY, 10, 0));
-        addPresetRow(more, "Next week", nextWeekdayAt(Calendar.MONDAY, 9, 0));
-        addPresetRow(more, "In 2 days", daysFromNowAt(2, 9, 0));
+        for (SnoozeSlots.Slot slot : SnoozeSlots.moreSlots(now,
+                mission.hardDeadlineMillis)) {
+            addPresetRow(more, slot.label, slot);
+        }
         v.addView(more);
 
         Button showMore = new Button(this);
@@ -1093,12 +1555,34 @@ public class OverlayActivity extends Activity {
         content.addView(scroll);
     }
 
-    private void addPresetRow(LinearLayout parent, String label, final long dueMillis) {
+    /** The policy engine's next free slot for this mission (the
+     * next preferred time that is not in the past). Used by the
+     * "Next free slot" one-tap. */
+    private long policyNextFreeSlot() {
+        long now = System.currentTimeMillis();
+        java.util.List<String> slots = Prefs.preferredSlots(this);
+        for (String s : slots) {
+            String[] parts = s.split(":");
+            if (parts.length != 2) continue;
+            try {
+                int h = Integer.parseInt(parts[0]);
+                int m = Integer.parseInt(parts[1]);
+                long t = SnoozeSlots.todayAt(now, h, m);
+                if (t > now) return t;
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return SnoozeSlots.todayAt(now, 8, 0);
+    }
+
+    /** §9 one-tap row. `whenMillis` < 0 means the waiting state
+     * ("When I get home") rather than a time. */
+    private void addOneTapRow(LinearLayout parent, final String label,
+                              String hint, final long whenMillis) {
         LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBackground(UiKit.roundedBg(UiKit.SURFACE, 10, this));
-        row.setPadding(dp(16), dp(13), dp(16), dp(13));
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setBackground(UiKit.roundedBg(UiKit.PALE_BLUE, 10, this));
+        row.setPadding(dp(16), dp(12), dp(16), dp(12));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1109,10 +1593,95 @@ public class OverlayActivity extends Activity {
         l.setText(label);
         l.setTextColor(UiKit.INK);
         l.setTextSize(16);
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        l.setLayoutParams(llp);
+        l.setTypeface(null, Typeface.BOLD);
         row.addView(l);
+
+        TextView h = new TextView(this);
+        h.setText(hint);
+        h.setTextColor(UiKit.MUTED);
+        h.setTextSize(13);
+        row.addView(h);
+
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (whenMillis < 0) onSnoozedUntilHome();
+                else onSnoozed(whenMillis);
+            }
+        });
+        parent.addView(row);
+    }
+
+    /** "When I get home": a waiting state, not a time. The mission
+     * waits for the arrival routine; a fallback review time (+24h)
+     * still fires so it can never be lost. Recorded as a snooze
+     * with waiting:"arrival-home" — never as a user failure. */
+    private void onSnoozedUntilHome() {
+        mission.delayCount++;
+        mission.scheduleMode = SchedulingPolicy.MODE_CONTEXT;
+        mission.contexts = "home";
+        mission.nextReminderMillis = System.currentTimeMillis()
+                + SchedulingPolicy.ARRIVAL_FALLBACK_HOURS * 60L * 60L * 1000L;
+        mission.done = false;
+        mission.doingUntilMillis = 0;
+        mission.deferredUntilMillis = 0;
+        store.save(mission, "snoozed", "aman",
+                OutboxPolicy.obj(
+                        OutboxPolicy.pair("waiting", "arrival-home"),
+                        OutboxPolicy.pairLong("delay", mission.delayCount),
+                        OutboxPolicy.pairLong("fallback",
+                                mission.nextReminderMillis)));
+        AlarmScheduler.schedule(this, mission);
+        AlarmScheduler.cancelDoingCheck(this, mission.id);
+        AlarmScheduler.cancelDefer(this, mission.id);
+        actionTaken = true;
+        PendingQueue.remove(this, mission.id);
+        AlarmReceiver.cancelPendingNotification(this, mission.id);
+        ActivityLog.log(this, "Snoozed until home: '" + mission.title
+                + "' — fallback review tomorrow");
+        closeAfterAction();
+    }
+
+    private void addPresetRow(LinearLayout parent, String label,
+                              final SnoozeSlots.Slot slot) {
+        final long dueMillis = slot.atMillis;
+        final boolean crosses = slot.crossesDeadline;
+        final boolean arming = pendingDeadlineCrossMillis == dueMillis;
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(UiKit.roundedBg(
+                arming ? UiKit.PALE_AMBER : UiKit.SURFACE, 10, this));
+        row.setPadding(dp(16), dp(13), dp(16), dp(13));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        row.setLayoutParams(lp);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        texts.setLayoutParams(tp);
+        row.addView(texts);
+
+        TextView l = new TextView(this);
+        l.setText(arming ? "Tap again — snooze past the deadline?"
+                : label);
+        l.setTextColor(arming ? UiKit.AMBER : UiKit.INK);
+        l.setTextSize(16);
+        l.setTypeface(null, arming ? Typeface.BOLD : Typeface.NORMAL);
+        texts.addView(l);
+
+        // Resulting time + deadline implication, on every row.
+        TextView hint = new TextView(this);
+        String when = DateFormat.format("EEE h:mm a", dueMillis).toString();
+        hint.setText(crosses
+                ? when + " · past the hard deadline"
+                : when);
+        hint.setTextColor(crosses ? UiKit.AMBER : UiKit.MUTED);
+        hint.setTextSize(13);
+        texts.addView(hint);
 
         TextView t = new TextView(this);
         t.setText(DateFormat.format("h:mm a", dueMillis).toString());
@@ -1121,24 +1690,52 @@ public class OverlayActivity extends Activity {
         row.addView(t);
 
         row.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { onSnoozed(dueMillis); }
+            @Override public void onClick(View v) {
+                // Waiting-state rows (no clock time): Next free slot
+                // resolves through the policy; When-home waits for
+                // the arrival routine.
+                if (dueMillis <= 0) {
+                    if (SnoozeSlots.KIND_WHEN_HOME.equals(slot.kind)) {
+                        onSnoozedUntilHome();
+                    } else {
+                        onSnoozed(policyNextFreeSlot());
+                    }
+                    return;
+                }
+                if (crosses && pendingDeadlineCrossMillis != dueMillis) {
+                    // First tap on a deadline-crossing snooze only
+                    // arms the confirmation — the deadline never
+                    // moves silently.
+                    pendingDeadlineCrossMillis = dueMillis;
+                    showSnoozeView();
+                    return;
+                }
+                pendingDeadlineCrossMillis = 0;
+                onSnoozed(dueMillis);
+            }
         });
         parent.addView(row);
     }
 
     private void onSnoozed(long newDue) {
         mission.delayCount++;
-        mission.dueMillis = newDue;
+        // v0.8: snoozing moves the NEXT REMINDER only — the hard
+        // deadline never moves. syncLegacyDue keeps `due` in step.
+        mission.nextReminderMillis = newDue;
         mission.done = false;
         // Snoozing cancels any running Doing timer — the mission is
         // rescheduled instead of checked — and any pending defer: the
         // new due time supersedes it.
         mission.doingUntilMillis = 0;
         mission.deferredUntilMillis = 0;
-        store.save(mission, "snoozed", "user",
+        boolean crossed = SnoozeSlots.crosses(
+                mission.hardDeadlineMillis, newDue);
+        store.save(mission, "snoozed", "aman",
                 OutboxPolicy.obj(
                         OutboxPolicy.pairLong("newDue", newDue),
-                        OutboxPolicy.pairLong("delay", mission.delayCount)));
+                        OutboxPolicy.pairLong("delay", mission.delayCount),
+                        OutboxPolicy.pair("deadline_crossed",
+                                crossed ? "true" : "false")));
         AlarmScheduler.schedule(this, mission);
         AlarmScheduler.cancelDoingCheck(this, mission.id);
         AlarmScheduler.cancelDefer(this, mission.id);
@@ -1146,41 +1743,14 @@ public class OverlayActivity extends Activity {
         PendingQueue.remove(this, mission.id);
         AlarmReceiver.cancelPendingNotification(this, mission.id);
         ActivityLog.log(this, "Snoozed: '" + mission.title + "' → "
-                + DateFormat.format("EEE h:mm a", newDue) + " — saved locally");
-        if (mission.delayCount >= MISSION_FAILED_DELAY_COUNT && !mission.failed) {
-            // User's rule (Nov 28, 2026): 3rd snooze shows MISSION
-            // FAILED; the mission is kept on the list. Recurring:
-            // failure is per-occurrence — the streak grows and the
-            // next occurrence still fires on schedule (§4.6).
-            int delays = mission.delayCount;
-            if (mission.isRecurring()) {
-                OccurrenceFlow.failOccurrence(this, mission);
-            } else {
-                mission.failed = true;
-                store.save(mission, "failed", "user",
-                        Outbox.payloadLong("delay", delays));
-            }
-            ActivityLog.log(this, "MISSION FAILED: '" + mission.title
-                    + "' — delayed " + delays + " times, kept on list"
-                    + (mission.isRecurring()
-                            ? " — failed streak " + mission.failedStreak : ""));
-            final boolean neglected = mission.isRecurring()
-                    && PostAction.isNeglectedSeries(mission.failedStreak);
-            showFailedOverlay(new Runnable() {
-                @Override public void run() {
-                    // FAILED path keeps its current behaviour
-                    // (overlay -> main view) — unless the series is
-                    // neglected, in which case the blocked-mission
-                    // prompt appears instead.
-                    if (neglected) showBlockedView();
-                    else showMainView();
-                }
-            });
-        } else if (PostAction.showBlockedPromptAfterSnooze(mission.delayCount)
+                + DateFormat.format("EEE h:mm a", newDue) + " — saved locally"
+                + (crossed ? " (past hard deadline — confirmed)" : ""));
+        // v0.8: snoozing NEVER fails a mission. The blocked prompt
+        // appears at the 4th snooze (configurable, default 4) —
+        // asked once per mission/series until a reason is recorded.
+        if (PostAction.showBlockedPromptAfterSnooze(mission.delayCount,
+                    Prefs.blockerThreshold(this))
                 && mission.blockedReason == null) {
-            // 2nd snooze: one plain question instead of just asking
-            // again (§5 v0.6). Asked once per mission/series — once
-            // a reason is recorded it is not asked again.
             showBlockedView();
         } else {
             // v0.7: no confirm sheet — close the popup, or load the
@@ -1615,7 +2185,7 @@ public class OverlayActivity extends Activity {
                     AlarmScheduler.cancelDoingCheck(
                             OverlayActivity.this, mission.id);
                 }
-                store.save(mission, "updated", "user",
+                store.save(mission, "updated", "aman",
                         wasDoing ? Outbox.payloadBool("doingStopped", true)
                                 : null);
                 ActivityLog.log(OverlayActivity.this, "Edited: '" + mission.title

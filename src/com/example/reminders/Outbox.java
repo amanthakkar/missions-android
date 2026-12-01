@@ -293,7 +293,7 @@ public final class Outbox {
         } else {
             withId = payload;
         }
-        return record(ctx, 0, type, "user", withId);
+        return record(ctx, 0, type, "aman", withId);
     }
 
     /** Retry pass. M4: when a Worker URL is configured the sender

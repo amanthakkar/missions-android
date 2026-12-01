@@ -22,6 +22,17 @@ public class BootReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         boolean afterReboot = Intent.ACTION_BOOT_COMPLETED.equals(action);
         AlarmRescheduler.Result r = AlarmRescheduler.rescheduleAll(ctx, afterReboot);
+        // v0.8 §3: routines survive a reboot too — re-arm the nightly
+        // alarm and re-register the home geofence (Android clears
+        // both on reboot).
+        if (Prefs.nightEnabled(ctx)) {
+            AlarmScheduler.scheduleNightRoutine(ctx,
+                    AlarmScheduler.nextNightRunMillis(
+                            System.currentTimeMillis()));
+        }
+        if (Prefs.arrivalEnabled(ctx)) {
+            GeofenceHelper.registerHomeGeofence(ctx);
+        }
         if (afterReboot) {
             ActivityLog.log(ctx, "Phone restarted — alarms rescheduled: "
                     + r.dueScheduled + " due, " + r.doingScheduled

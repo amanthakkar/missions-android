@@ -34,6 +34,14 @@ public class ActivityLog {
                 .edit().putString(KEY, arr.toString()).apply();
     }
 
+    /** The most recent lines (newest first), capped at `limit` —
+     * the history side of local search (v0.8 §2). */
+    public static List<String> recentLines(Context ctx, int limit) {
+        List<String> all = load(ctx);
+        if (all.size() <= limit) return all;
+        return new ArrayList<String>(all.subList(0, limit));
+    }
+
     public static List<String> load(Context ctx) {
         List<String> out = new ArrayList<String>();
         String raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

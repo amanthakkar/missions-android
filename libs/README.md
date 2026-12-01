@@ -19,6 +19,10 @@ Resolved versions (Nov 30, 2026):
 - com.google.android.gms:play-services-base 18.9.0,
   play-services-basement 18.9.0, play-services-tasks 18.4.0,
   play-services-cloud-messaging 17.4.0, play-services-stats 17.0.2
+- com.google.android.gms:play-services-location 21.3.0 (v0.8,
+  geofence arrival routine; classes.jar only — the AAR ships no
+  res/, so no aar-res entry and no extra --extra-packages line;
+  resolved by tools/resolve-fcm.py, Dec 1, 2026)
 - com.google.android.datatransport: transport-api/backend-cct/runtime 5.0.0
 - androidx.core 1.9.0 (+ annotation 1.8.1, lifecycle 2.3.1,
   fragment 1.1.0, etc. — the transitive closure)

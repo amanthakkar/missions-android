@@ -161,9 +161,11 @@ public class MissionStore {
         Collections.sort(out, new Comparator<Mission>() {
             @Override public int compare(Mission a, Mission b) {
                 if (a.done != b.done) return a.done ? 1 : -1;
-                // No-deadline missions (due == 0) sort after timed ones.
-                long da = a.dueMillis == 0 ? Long.MAX_VALUE : a.dueMillis;
-                long db = b.dueMillis == 0 ? Long.MAX_VALUE : b.dueMillis;
+                // No-deadline missions (no reminder) sort after timed ones.
+                long da = a.effectiveReminderMillis() == 0 ? Long.MAX_VALUE
+                        : a.effectiveReminderMillis();
+                long db = b.effectiveReminderMillis() == 0 ? Long.MAX_VALUE
+                        : b.effectiveReminderMillis();
                 return Long.compare(da, db);
             }
         });
@@ -263,6 +265,10 @@ public class MissionStore {
      */
     public void save(Mission m, String eventType, String actor,
                      String payload, String occurrenceId) {
+        // v0.8: every save bumps the revision (revision-wins rule)
+        // and keeps the legacy `due` in sync with the next reminder.
+        m.revision++;
+        m.syncLegacyDue();
         if (!migrationOk) {
             if (eventType != null) {
                 Outbox.record(appCtx, m.id, eventType, actor, payload);
@@ -383,6 +389,19 @@ public class MissionStore {
         v.put("occurrence_index", m.occurrenceIndex);
         v.put("failed_streak", m.failedStreak);
         v.put("blocked_reason", m.blockedReason);
+        v.put("hard_deadline", m.hardDeadlineMillis);
+        v.put("first_reminder", m.firstReminderMillis);
+        v.put("next_reminder", m.nextReminderMillis);
+        v.put("window_start", m.windowStartMillis);
+        v.put("window_end", m.windowEndMillis);
+        v.put("schedule_mode", m.scheduleMode);
+        v.put("est_minutes", m.estimatedMinutes);
+        v.put("effort", m.effort);
+        v.put("contexts", m.contexts);
+        v.put("last_done", m.lastDoneMillis);
+        v.put("auto_defers", m.autoDeferCount);
+        v.put("revision", m.revision);
+        v.put("doing_paused", m.doingPaused ? 1 : 0);
         return v;
     }
 
@@ -410,6 +429,31 @@ public class MissionStore {
         m.occurrenceIndex = (int) columnOrLong(c, "occurrence_index");
         m.failedStreak = (int) columnOrLong(c, "failed_streak");
         m.blockedReason = columnOrNull(c, "blocked_reason");
+        // v0.8 timing columns: absent on a pre-v0.8 database — read
+        // defensively, then map the legacy `due` onto the new
+        // reminder fields (never invent a hard deadline).
+        m.hardDeadlineMillis = columnOrLong(c, "hard_deadline");
+        m.firstReminderMillis = columnOrLong(c, "first_reminder");
+        m.nextReminderMillis = columnOrLong(c, "next_reminder");
+        m.windowStartMillis = columnOrLong(c, "window_start");
+        m.windowEndMillis = columnOrLong(c, "window_end");
+        m.scheduleMode = columnOrNull(c, "schedule_mode");
+        if (m.scheduleMode == null || m.scheduleMode.isEmpty()) {
+            m.scheduleMode = SchedulingPolicy.MODE_FLEXIBLE;
+        }
+        m.estimatedMinutes = (int) columnOrLong(c, "est_minutes");
+        m.effort = columnOrNull(c, "effort");
+        m.contexts = columnOrNull(c, "contexts");
+        if (m.contexts == null) m.contexts = "";
+        m.lastDoneMillis = columnOrLong(c, "last_done");
+        m.autoDeferCount = (int) columnOrLong(c, "auto_defers");
+        m.revision = columnOrLong(c, "revision");
+        if (m.revision <= 0) m.revision = 1;
+        m.doingPaused = columnOrLong(c, "doing_paused") != 0;
+        if (m.nextReminderMillis <= 0 && m.dueMillis > 0) {
+            m.nextReminderMillis = m.dueMillis;
+            if (m.firstReminderMillis <= 0) m.firstReminderMillis = m.dueMillis;
+        }
         return m;
     }
 
