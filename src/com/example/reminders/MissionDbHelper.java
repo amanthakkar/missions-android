@@ -130,18 +130,44 @@ public class MissionDbHelper extends SQLiteOpenHelper {
         // v2 -> v3 (v0.7): recurrence columns on missions. Existing
         // rows get the defaults (no repeat, occurrence 0, streak 0)
         // — every pre-v0.7 mission behaves exactly as before.
+        // v0.7.1: each ALTER is idempotent (checks PRAGMA first) —
+        // a database that already has a column (e.g. a previous
+        // upgrade attempt got partway) must never fail the whole
+        // upgrade and leave the app unable to open its store.
         if (oldVersion < 3) {
-            db.execSQL("ALTER TABLE " + T_MISSIONS
-                    + " ADD COLUMN recurrence TEXT");
-            db.execSQL("ALTER TABLE " + T_MISSIONS
-                    + " ADD COLUMN occurrence_start INTEGER NOT NULL DEFAULT 0");
-            db.execSQL("ALTER TABLE " + T_MISSIONS
-                    + " ADD COLUMN occurrence_index INTEGER NOT NULL DEFAULT 0");
-            db.execSQL("ALTER TABLE " + T_MISSIONS
-                    + " ADD COLUMN failed_streak INTEGER NOT NULL DEFAULT 0");
-            db.execSQL("ALTER TABLE " + T_MISSIONS
-                    + " ADD COLUMN blocked_reason TEXT");
+            addColumnIfMissing(db, T_MISSIONS, "recurrence", "TEXT");
+            addColumnIfMissing(db, T_MISSIONS, "occurrence_start",
+                    "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(db, T_MISSIONS, "occurrence_index",
+                    "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(db, T_MISSIONS, "failed_streak",
+                    "INTEGER NOT NULL DEFAULT 0");
+            addColumnIfMissing(db, T_MISSIONS, "blocked_reason", "TEXT");
             Log.i(TAG, "onUpgrade 2 -> 3: recurrence columns added");
+        }
+    }
+
+    /** ALTER TABLE ... ADD COLUMN, only when the column is absent.
+     * SQLite has no IF NOT EXISTS for ADD COLUMN, so check PRAGMA
+     * table_info first. Never throws (a failed ALTER is logged and
+     * the upgrade continues — the readers degrade gracefully). */
+    private static void addColumnIfMissing(SQLiteDatabase db, String table,
+                                           String column, String definition) {
+        try {
+            Cursor c = db.rawQuery("PRAGMA table_info(" + table + ")",
+                    null);
+            try {
+                while (c.moveToNext()) {
+                    if (column.equals(c.getString(1))) return;
+                }
+            } finally {
+                c.close();
+            }
+            db.execSQL("ALTER TABLE " + table + " ADD COLUMN "
+                    + column + " " + definition);
+        } catch (Exception e) {
+            Log.w(TAG, "addColumnIfMissing " + table + "." + column
+                    + " failed: " + e);
         }
     }
 

@@ -4,11 +4,13 @@
 # Nov 25 toolchain: JDK 17 + Android SDK 34.
 # Difference from PhotosBridge: this app uses its own R resources, so aapt2
 # link runs first with --java to generate R.java before javac.
-# v0.7 adds Firebase Messaging (vendored in libs/, see libs/README.md):
+# v0.7.1 adds Firebase Messaging (vendored in libs/, see libs/README.md):
 # the 8 AAR resource trees are compiled and linked with --extra-packages
 # (each library gets its own R class — the manual equivalent of the
 # Gradle manifest/resource merge), and all 55 jars go on the javac
-# classpath and into d8.
+# classpath and into d8. v0.7.1: the FirebaseInitProvider is NOT
+# declared in the manifest (lazy init in FirebaseInit.java instead —
+# the provider was the prime suspect in the v0.7 launch crash).
 set -e
 cd "$(dirname "$0")"
 SDK=$HOME/android-sdk
@@ -77,11 +79,11 @@ $BT/aapt2 link -o build/unsigned.apk -I "$JAR" --manifest AndroidManifest.xml \
 CP="$JAR"
 for j in libs/jars/*.jar; do CP="$CP:$j"; done
 javac --release 8 -encoding UTF-8 -cp "$CP" -sourcepath build/gen \
-  -d build/classes src/com/user/reminders/*.java
+  -d build/classes src/com/example/reminders/*.java
 $BT/d8 --lib "$JAR" --min-api 26 --output build/dex \
-  build/classes/com/user/reminders/*.class libs/jars/*.jar
+  build/classes/com/example/reminders/*.class libs/jars/*.jar
 (cd build && zip -q unsigned.apk -j dex/classes.dex)
 $BT/zipalign -f 4 build/unsigned.apk build/aligned.apk
 $BT/apksigner sign --ks debug.keystore --ks-pass pass:android \
-  --key-pass pass:android --out dist/missions-v0.7.apk build/aligned.apk
-echo "Built dist/missions-v0.7.apk"
+  --key-pass pass:android --out dist/missions-v0.7.1.apk build/aligned.apk
+echo "Built dist/missions-v0.7.1.apk"

@@ -1,14 +1,18 @@
-# Missions — public snapshot (v0.7)
+# Missions — public snapshot (v0.7.1)
 
-> Open-source snapshot of the Missions Android app, v0.7 (versionCode 12).
+> Open-source snapshot of the Missions Android app, v0.7.1 (versionCode 13).
 > Names, email addresses, server URLs, spreadsheet IDs, tokens and API keys
 > from the developer's private setup have been replaced with placeholders.
 > The vendored Firebase jars in `libs/` are public Google Maven artifacts.
 >
-> ## Known issue — crashes on launch (under investigation)
-> This snapshot crashes on launch on the developer's phone: the app never
-> opens, and clearing the app cache does not help. A fix is in progress and
-> is NOT in this snapshot — do not present v0.7 as fixed.
+> ## Launch crash — fixed in v0.7.1
+> v0.7 crashed on launch on the developer's phone (the app never opened).
+> Fixed in v0.7.1: the `FirebaseInitProvider` auto-init was removed from the
+> manifest and Firebase is now initialised lazily and guarded
+> (`FirebaseInit.java` — a failure disables push only and can never block
+> launch); `Outbox.flush()` moved off the UI thread (this also fixes the
+> first Worker sync, which never succeeded under v0.7); the v2->v3 database
+> migration is idempotent. User-confirmed Dec 1, 2026: the app opens.
 >
 > ## Setup
 > Firebase config is NOT included: add your own `google-services.json` and

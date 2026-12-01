@@ -8,7 +8,7 @@ set -e
 cd "$(dirname "$0")"
 export JAVA_HOME=$HOME/java/jdk17
 export PATH=$JAVA_HOME/bin:$PATH
-S=src/com/user/reminders
+S=src/com/example/reminders
 OUT=/tmp/missions-tests
 rm -rf "$OUT" && mkdir -p "$OUT"
 
@@ -41,5 +41,25 @@ EOF
 echo "=== SheetSyncTest"
 javac -encoding UTF-8 -d "$OUT/SheetSyncTest" $S/SheetSync.java $S/Potential.java test/SheetSyncTest.java
 java -cp "$OUT/SheetSyncTest" SheetSyncTest /tmp/sheet-sync-test.csv
+
+# v0.7.1 launch-crash regression guard: the Firebase auto-init
+# provider must stay out of the manifest (lazy manual init in
+# FirebaseInit.java instead), the version must be 0.7.1/13, and
+# both FCM entry points must call the lazy init.
+echo "=== LaunchSafetyTest"
+grep -q 'android:versionCode="13"' AndroidManifest.xml \
+  || { echo "FAIL: versionCode is not 13"; exit 1; }
+grep -q 'android:versionName="0.7.1"' AndroidManifest.xml \
+  || { echo "FAIL: versionName is not 0.7.1"; exit 1; }
+if grep -q 'android:name="com.google.firebase.provider.FirebaseInitProvider"' AndroidManifest.xml; then
+  echo "FAIL: FirebaseInitProvider still declared in manifest"; exit 1
+fi
+grep -q 'FirebaseInit.ensureInitialized' $S/Fcm.java \
+  || { echo "FAIL: Fcm does not lazily init Firebase"; exit 1; }
+grep -q 'FirebaseInit.ensureInitialized' $S/FcmService.java \
+  || { echo "FAIL: FcmService does not lazily init Firebase"; exit 1; }
+grep -q 'new Thread' $S/Outbox.java \
+  || { echo "FAIL: Outbox.flush does not run sync on a background thread"; exit 1; }
+echo "LaunchSafetyTest PASS"
 
 echo "ALL SUITES PASS"

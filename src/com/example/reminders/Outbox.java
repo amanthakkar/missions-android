@@ -299,10 +299,44 @@ public final class Outbox {
     /** Retry pass. M4: when a Worker URL is configured the sender
      * runs here (POST /events + GET /sync for acks); otherwise the
      * legacy no-op reports the pending count and the app keeps the
-     * sheet CSV read. Runs on app open (MainActivity.onResume). */
-    public static FlushResult flush(Context ctx) {
+     * sheet CSV read. Runs on app open (MainActivity.onResume).
+     *
+     * v0.7.1: syncNow does network, so it must NEVER run on the UI
+     * thread — flush() is called from onResume. It now runs on a
+     * background thread; the outcome lands in Diagnostics via
+     * WorkerSyncClient's last_result, and flush() returns the
+     * pending count immediately. A second call while a sync is in
+     * flight is a no-op. (The v0.7 launch crash was never pinned
+     * to this — syncNow catches its own exceptions — but main-
+     * thread network on every launch was a real hazard and the
+     * reason the first sync never succeeded.) */
+    private static volatile boolean syncRunning = false;
+
+    public static FlushResult flush(final Context ctx) {
         if (WorkerSyncClient.isConfigured(ctx)) {
-            return WorkerSyncClient.syncNow(ctx);
+            FlushResult r = new FlushResult();
+            r.pending = pendingCount(ctx);
+            r.sent = 0;
+            synchronized (Outbox.class) {
+                if (syncRunning) {
+                    r.note = "Worker sync already running";
+                    return r;
+                }
+                syncRunning = true;
+            }
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        WorkerSyncClient.syncNow(ctx);
+                    } finally {
+                        synchronized (Outbox.class) {
+                            syncRunning = false;
+                        }
+                    }
+                }
+            }).start();
+            r.note = "Worker sync running in background";
+            return r;
         }
         FlushResult r = new FlushResult();
         r.pending = pendingCount(ctx);

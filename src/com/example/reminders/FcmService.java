@@ -34,6 +34,15 @@ public class FcmService extends FirebaseMessagingService {
     private static final String TAG = "FcmService";
 
     @Override
+    public void onCreate() {
+        // v0.7.1: Firebase is initialised lazily now (no auto
+        // provider), so a push that wakes a dead process must init
+        // it first — before the base class touches FirebaseMessaging.
+        FirebaseInit.ensureInitialized(this);
+        super.onCreate();
+    }
+
+    @Override
     public void onMessageReceived(RemoteMessage message) {
         Map<String, String> data = message.getData();
         if (data == null || data.isEmpty()) {

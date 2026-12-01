@@ -15,7 +15,9 @@ import java.util.Locale;
 
 /**
  * FCM push registration (v0.7, app side only). FirebaseApp is
- * auto-initialised by FirebaseInitProvider from
+ * initialised LAZILY by FirebaseInit (v0.7.1 — the auto
+ * FirebaseInitProvider at process start is gone; it was the prime
+ * suspect in the v0.7 launch crash) from
  * res/values/google-services.xml (generated from google-services.json
  * — project your-firebase-project, package com.example.reminders).
  *
@@ -52,6 +54,16 @@ public final class Fcm {
     public static void registerToken(final Context ctx) {
         new Thread(new Runnable() {
             @Override public void run() {
+                // v0.7.1: Firebase is lazy now — initialise it here
+                // first. A failure disables push only; the app
+                // itself is unaffected and this retries next start.
+                if (!FirebaseInit.ensureInitialized(ctx)) {
+                    prefs(ctx).edit()
+                            .putString(KEY_FCM_ERROR,
+                                    "Firebase init failed — push disabled, "
+                                    + "retry next start").apply();
+                    return;
+                }
                 try {
                     FirebaseMessaging.getInstance().getToken()
                             .addOnCompleteListener(new OnCompleteListener<String>() {

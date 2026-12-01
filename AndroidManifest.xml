@@ -1,23 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Missions v0.7 — replay fix (close after Done/Snooze), recurrence
-     engine + Skip, blocked-mission path, FCM push (app side).
-     All v0.5-m4 behaviour kept: Potential tab, Worker relay client,
+<!-- Missions v0.7.1 — v0.7 + launch-crash fix: Firebase is
+     initialised LAZILY (FirebaseInit.java, background thread)
+     instead of by the FirebaseInitProvider at process start —
+     v0.7 crashed on launch and never opened, and the provider
+     was the only new code that ran before the first frame.
+     Everything else is v0.7: replay fix (close after
+     Done/Snooze), recurrence engine + Skip, blocked-mission path,
+     FCM push (app side), Potential tab, Worker relay client,
      migration-safe CSV retirement, swipe rows + undo, 4 round icon
      buttons, SQLite/outbox, exact alarms, boot recovery, FIFO queue,
      lock-screen "Mission pending" notification, Doing 5-min loop,
      voice button + feedback, delete-on-ack for audio files.
      Firebase components are the manual manifest-merge of the
-     vendored AARs (libs/): FirebaseInitProvider, the
-     FirebaseInstanceIdReceiver, the base FirebaseMessagingService
-     (priority -500) + .FcmService (default priority, wins), one
-     ComponentDiscoveryService carrying every registrar, the
-     datatransport scheduler service/receiver, and GoogleApiActivity.
+     vendored AARs (libs/): the FirebaseInstanceIdReceiver, the
+     base FirebaseMessagingService (priority -500) + .FcmService
+     (default priority, wins), one ComponentDiscoveryService
+     carrying every registrar, the datatransport scheduler
+     service/receiver, and GoogleApiActivity. NO FirebaseInitProvider
+     (deliberate, v0.7.1 — see FirebaseInit.java).
      Permissions: the v0.6 eight, plus WAKE_LOCK and
      com.google.android.c2dm.permission.RECEIVE (FCM). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.reminders"
-    android:versionCode="12"
-    android:versionName="0.7">
+    android:versionCode="13"
+    android:versionName="0.7.1">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -91,17 +97,13 @@
 
         <!-- Firebase (v0.7, manual manifest merge — see the header
              comment). The Play services version meta-data resolves
-             from the vendored play-services-basement resources. -->
+             from the vendored play-services-basement resources.
+             v0.7.1: NO FirebaseInitProvider here on purpose —
+             Firebase is initialised lazily by FirebaseInit.java on
+             a background thread (see that file for why). -->
         <meta-data
             android:name="com.google.android.gms.version"
             android:value="@integer/google_play_services_version" />
-
-        <provider
-            android:name="com.google.firebase.provider.FirebaseInitProvider"
-            android:authorities="com.example.reminders.firebaseinitprovider"
-            android:directBootAware="true"
-            android:exported="false"
-            android:initOrder="100" />
 
         <receiver
             android:name="com.google.firebase.iid.FirebaseInstanceIdReceiver"
