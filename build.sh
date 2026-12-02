@@ -79,11 +79,11 @@ $BT/aapt2 link -o build/unsigned.apk -I "$JAR" --manifest AndroidManifest.xml \
 CP="$JAR"
 for j in libs/jars/*.jar; do CP="$CP:$j"; done
 javac --release 8 -encoding UTF-8 -cp "$CP" -sourcepath build/gen \
-  -d build/classes src/com/example/reminders/*.java
+  -d build/classes src/com/aman/reminders/*.java
 $BT/d8 --lib "$JAR" --min-api 26 --output build/dex \
-  build/classes/com/example/reminders/*.class libs/jars/*.jar
+  build/classes/com/aman/reminders/*.class libs/jars/*.jar
 (cd build && zip -q unsigned.apk -j dex/classes.dex)
 $BT/zipalign -f 4 build/unsigned.apk build/aligned.apk
 $BT/apksigner sign --ks debug.keystore --ks-pass pass:android \
-  --key-pass pass:android --out dist/missions-v0.8.apk build/aligned.apk
-echo "Built dist/missions-v0.8.apk"
+  --key-pass pass:android --out dist/missions-v0.8.1.apk build/aligned.apk
+echo "Built dist/missions-v0.8.1.apk"

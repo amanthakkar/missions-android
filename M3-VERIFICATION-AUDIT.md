@@ -3,7 +3,7 @@
 - **Date:** Nov 30, 2026 (audit of the Nov 29/30 M3 build)
 - **Screenshot audited:** `~/workspace/user/files/203066_0_dxrp.jpg` (Sun Nov 29, 4:52 PM; user confirms the latest file, `missions-v0.5-m3.apk`, is installed)
 - **APK audited:** `dist/missions-v0.5-m3.apk` — versionCode 7, versionName `0.5-m3`, sha256 `fa13f566d51d77556c52cb82aa78ce23d8472c9d780962745c1bc7641c627876`
-- **Source audited:** `src/` as shipped
+- **Source audited:** `~/workspace/projects/missions-android/src/` as shipped
 - **Method:** read-only. No source, build, or APK was modified. Each claimed M3 fix was traced to the exact code that renders the pixels in the screenshot, and the screenshot was measured in pixels where a claim was quantitative.
 
 ## Verdict first: NOT a stale APK

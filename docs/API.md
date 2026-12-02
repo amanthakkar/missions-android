@@ -8,13 +8,12 @@ several. Nothing here is a second source of truth — the SQLite
 store on the device and the Worker's KV log replay into each
 other through `/events` / `/sync`.
 
-**Status: v0.8 code-complete, NOT deployed.** The live Worker is
-v0.7; the v0.8 Worker (voice, monitors, universal API, sequence-
-audit mitigation) is implemented + mock-verified (60/60) and
-awaits deployment (`wrangler deploy` from `worker/`) plus the
-`PRODUCER_TOKENS` secret — until that secret is set,
-`POST /api/v1/events` 401s every producer. The app-side code
-(`ApiContract.java`, `WorkerSyncClient.uploadVoice`,
+**Status: v0.8.1 deployed Dec 1, 2026** (Worker `/health` reports
+0.8.1; the replay guard ignores title-less creates). `PRODUCER_TOKENS`
+is still deliberately unset — until that secret is set,
+`POST /api/v1/events` 401s every producer, and Anton publishes
+through POST /events with the device token instead (actor `anton`).
+The app-side code (`ApiContract.java`, `WorkerSyncClient.uploadVoice`,
 `pullMonitors`) ships in v0.8 and degrades gracefully: voice
 bytes queue in the outbox when the endpoint 404s, monitors show
 "No monitors confirmed" when the list is empty.
@@ -103,7 +102,7 @@ holds `create` AND explicitly asks for a mission
 | POST | `/monitors` | `X-Anton-Token` | Upsert one monitor (`id` required). |
 | DELETE | `/monitors/:id` | `X-Anton-Token` | Remove one monitor. |
 | POST | `/api/v1/events` | `X-Producer-Token` | Universal producer API (this document). |
-| GET | `/health` | none | `{ok:true, service:"missions-sync", version:"0.8"}` |
+| GET | `/health` | none | `{ok:true, service:"missions-sync", version:"0.8.1"}` |
 
 ### `/api/v1/events` behaviour
 

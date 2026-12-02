@@ -6,11 +6,11 @@ event sequencer + durable store between the Android app and Anton:
 the app POSTs outbox events, Anton consumes them and POSTs acks back,
 the app polls `GET /sync` for those acks.
 
-**Status: v0.8 code-complete, NOT deployed.** The live Worker is
-v0.7 at `https://missions-sync.missions-sync.example.workers.dev`; v0.8
-(voice, monitors, universal API, sequence-audit mitigation) is
-implemented + mock-verified here and awaits deployment by the owner
-(same steps as below — `wrangler deploy` from `worker/`).
+**Status: v0.8.1 deployed Dec 1, 2026** (Worker `/health` reports
+0.8.1; the replay guard ignores title-less creates). `PRODUCER_TOKENS`
+is still deliberately unset — `POST /api/v1/events` 401s every
+producer until it is set, and Anton publishes through POST /events
+with the device token instead (actor `anton`).
 
 ## Endpoints
 
@@ -29,7 +29,7 @@ implemented + mock-verified here and awaits deployment by the owner
 | POST | `/monitors` | `X-Anton-Token` | Upsert one monitor (`id` required). → `{ok:true, monitor}`. |
 | DELETE | `/monitors/:id` | `X-Anton-Token` | Remove one monitor. |
 | POST | `/api/v1/events` | `X-Producer-Token` | Universal producer API (see below). |
-| GET | `/health` | none | `{ok:true, service:"missions-sync", version:"0.8"}` |
+| GET | `/health` | none | `{ok:true, service:"missions-sync", version:"0.8.1"}` |
 
 ## Storage
 

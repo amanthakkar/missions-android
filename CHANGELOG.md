@@ -1,5 +1,51 @@
 # Missions — changelog
 
+## v0.8.1 (versionCode 15) — Dec 1, 2026
+
+Anton-side loop + the import-echo fix. No new user-facing features;
+this is the release that makes the Worker the real sync plane.
+
+- **Import echo fixed (app + Worker).** Every mission the app imported
+  (sheet CSV or Worker pull) used to record a null-payload `created`
+  outbox event (actor `sheet-edit`); the Worker replayed those into
+  empty-title rows in GET /missions, which the next pull imported as
+  blank missions — one more per open. Fixed at both ends: the app now
+  saves imports with no outbox event (an import is not a new fact),
+  `pullMissions` skips blank-title rows, and the Worker's replay
+  ignores title-less creates for missions it does not already know.
+  The four empty rows (local missions 12–15) that were already in the
+  live log are gone from the read model; the phone's real missions
+  are untouched.
+- **Anton-side loop live.** `anton-loop/poll.py` polls GET /sync every
+  15 min (device token), acks only events it actually processed,
+  records Potential dismissals (never re-proposes a dismissed
+  sourceRef) and mirrors them to the sheet, flags 4+-snooze missions
+  with no blocker answer, and handles voice notes end-to-end:
+  download → local faster-whisper (tiny) transcription → propose as
+  Potential → ack → purge Worker bytes (audio archived locally).
+  `anton-loop/publish.py` publishes missions/potentials to the Worker
+  via POST /events (device token, actor `anton`) with full payloads,
+  so the app imports them with real titles. Verified live both ways:
+  49 app events acked; m-united-001 published and visible in
+  GET /missions with title + due Dec 2 9:00 AM PT.
+- **FCM diagnosis.** `/fcm-tokens` is still empty. No code defect
+  found: the Firebase config is in the shipped APK resources, the
+  `/fcm-token` URL is correct, and `registerToken` runs on app start.
+  Most likely the app simply has not been opened (MainActivity
+  onCreate) since the Worker URL was configured — all recent activity
+  came through alarms/notifications, which never run that path.
+  Needs: open the app once and check Diagnostics; if it still shows
+  no token, the failure is in the on-device Firebase token fetch.
+- Transcription route established: faster-whisper (tiny) in
+  `~/.missions-sync/venv-transcribe`, model
+  `~/workspace/models/whisper-tiny`. Verified on the app's exact
+  format (.3gp / AMR-NB 8 kHz mono) — a real AMR-NB speech sample
+  transcribed to coherent English, and a known-words TTS sample came
+  back with the key facts intact. Tiny garbles names; transcripts are
+  kept verbatim for correction and audio is archived for re-transcribe
+  with a bigger model later.
+- Worker `/health` now reports `0.8.1`.
+
 ## v0.8 (versionCode 14) — Dec 1, 2026
 
 One ambitious pass per the v0.8 master brief (§1–§6, §9–§10).

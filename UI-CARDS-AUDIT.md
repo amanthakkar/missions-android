@@ -6,7 +6,7 @@
 - **Sources:**
   1. `~/workspace/your_files/reminders-app-spec-for-chatgpt.md` — the spec; §4 describes all 8 mockup screens in full text.
   2. `~/workspace/your_files/reminders-app-spec/reminders-app-spec.pdf` — Revised Review Edition (18 pp.). Rebuilds the same screens as phone-frame visuals and adds v0.4 screens.
-  3. App source in `src/com/example/reminders/` — `OverlayActivity.java`, `MainActivity.java`, `UiKit.java`, `SetupActivity.java`, `AlarmReceiver.java`, plus `res/values/{colors,strings,styles}.xml` and `res/drawable/sheet_top_rounded.xml`.
+  3. App source in `~/workspace/projects/missions-android/src/com/aman/reminders/` — `OverlayActivity.java`, `MainActivity.java`, `UiKit.java`, `SetupActivity.java`, `AlarmReceiver.java`, plus `res/values/{colors,strings,styles}.xml` and `res/drawable/sheet_top_rounded.xml`.
 - **Method:** each card surface was compared line-by-line: what the mockup text specifies (quoted) vs what the code renders. Gaps are ranked by how visible they are to the user on the phone.
 
 ## What the ChatGPT PDF adds beyond the spec mockups

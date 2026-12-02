@@ -259,7 +259,8 @@ public final class WorkerSyncClient {
                 Long em = longField(obj, "estimated_minutes");
                 wm.estimatedMinutes = em == null ? 0 : em.intValue();
                 wm.effort = stringField(obj, "effort");
-                if (wm.missionId == null || wm.title == null) continue;
+                if (wm.missionId == null || wm.title == null
+                        || wm.title.trim().isEmpty()) continue;
                 out.add(wm);
             }
         } catch (Exception e) {

@@ -8,7 +8,7 @@ set -e
 cd "$(dirname "$0")"
 export JAVA_HOME=$HOME/java/jdk17
 export PATH=$JAVA_HOME/bin:$PATH
-S=src/com/example/reminders
+S=src/com/aman/reminders
 OUT=/tmp/missions-tests
 rm -rf "$OUT" && mkdir -p "$OUT"
 
@@ -51,13 +51,13 @@ java -cp "$OUT/SheetSyncTest" SheetSyncTest /tmp/sheet-sync-test.csv
 
 # v0.8 launch-crash regression guard: the Firebase auto-init
 # provider must stay out of the manifest (lazy manual init in
-# FirebaseInit.java instead), the version must be 0.8/14, and
+# FirebaseInit.java instead), the version must be 0.8.1/15, and
 # both FCM entry points must call the lazy init.
 echo "=== LaunchSafetyTest"
-grep -q 'android:versionCode="14"' AndroidManifest.xml \
-  || { echo "FAIL: versionCode is not 14"; exit 1; }
-grep -q 'android:versionName="0.8"' AndroidManifest.xml \
-  || { echo "FAIL: versionName is not 0.8"; exit 1; }
+grep -q 'android:versionCode="15"' AndroidManifest.xml \
+  || { echo "FAIL: versionCode is not 15"; exit 1; }
+grep -q 'android:versionName="0.8.1"' AndroidManifest.xml \
+  || { echo "FAIL: versionName is not 0.8.1"; exit 1; }
 if grep -q 'android:name="com.google.firebase.provider.FirebaseInitProvider"' AndroidManifest.xml; then
   echo "FAIL: FirebaseInitProvider still declared in manifest"; exit 1
 fi

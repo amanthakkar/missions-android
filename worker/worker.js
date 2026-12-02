@@ -569,6 +569,18 @@ async function replay(env) {
       const mid = String(ev.mission_id);
       if (ev.type === 'created' || ev.type === 'updated'
           || ev.type === 'mission_created') {
+        // v0.8.1: a create with no title must not create a read-model
+        // row. The app's own `created` events carry null payloads,
+        // and every mission it imports re-uploads a null-payload
+        // `created` echo (actor "sheet-edit") — before this guard
+        // those echoes landed in GET /missions as empty-title rows,
+        // which the app then imported as blank missions (one more
+        // per open). A title-less event for a mission that already
+        // exists still applies as a partial update; only the
+        // create-a-row-from-nothing case is skipped.
+        const hasTitle = payload && typeof payload.title === 'string'
+            && payload.title.trim() !== '';
+        if (!missions.has(mid) && !hasTitle) continue;
         const m = missions.get(mid) || {
           mission_id: mid,
           title: '',
@@ -993,7 +1005,7 @@ export default {
         return await handleApiV1Events(request, env);
       }
       if (request.method === 'GET' && path === '/health') {
-        return jsonResponse({ ok: true, service: 'missions-sync', version: '0.8' });
+        return jsonResponse({ ok: true, service: 'missions-sync', version: '0.8.1' });
       }
       return jsonResponse({ ok: false, error: 'not found' }, 404);
     } catch (err) {

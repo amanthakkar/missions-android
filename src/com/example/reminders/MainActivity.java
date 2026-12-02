@@ -4612,7 +4612,13 @@ public class MainActivity extends Activity {
                         m.sheetId = sm.missionId;
                         m.list = sm.list;
                         m.details = sm.details;
-                        store.save(m, "created", "sheet-edit", null);
+                        // v0.8.1: save with NO outbox event. The mission
+                        // already exists at the source (sheet / Worker);
+                        // recording a `created` echo here re-uploads a
+                        // null-payload event that lands in the Worker's
+                        // read model as an empty-title row, which the
+                        // next pull then imports as a blank mission.
+                        store.save(m);
                         // No-op for no-deadline missions (due == 0).
                         AlarmScheduler.schedule(MainActivity.this, m);
                         imported++;
@@ -4708,7 +4714,12 @@ public class MainActivity extends Activity {
                 m.sheetId = wm.missionId;
                 m.list = wm.list;
                 m.details = wm.notes;
-                store.save(m, "created", "sheet-edit", null);
+                // v0.8.1: save with NO outbox event (see the CSV import
+                // above — an import is not a new fact to upload; the
+                // `created` echo it used to record came back from the
+                // Worker as an empty-title row and duplicated as a
+                // blank mission on the next pull).
+                store.save(m);
                 AlarmScheduler.schedule(this, m);
                 imported++;
             }
