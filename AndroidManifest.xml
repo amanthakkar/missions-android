@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Missions v0.8 — timing model (hard deadline / first & next
-     reminder / opportunity window), concrete snooze slots,
+<!-- Missions v0.9 — routine popup queue-on-fallback + unlock
+     recovery, Experiments panel with automation rules and undo,
+     Durable Object sequence allocator (Worker). v0.8 features
+     below are unchanged: timing model (hard deadline / first &
+     next reminder / opportunity window), concrete snooze slots,
      4-snooze blocker flow, Mission Control home, 7-day Radar,
      Potential parking, local search, long-form voice (bytes to
      POST /voice, transcription blocked), arrival + nightly home
@@ -14,8 +17,8 @@
      arrival routine is enabled). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.reminders"
-    android:versionCode="15"
-    android:versionName="0.8.1">
+    android:versionCode="17"
+    android:versionName="0.9">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -87,6 +90,19 @@
         <receiver
             android:name=".NotificationActionReceiver"
             android:exported="false" />
+
+        <!-- v0.9: surface the queued popup on unlock
+             (ACTION_USER_PRESENT is exempt from the Android 8+
+             implicit-broadcast limits, so this manifest receiver
+             still gets it). Never launches an activity itself —
+             AlarmReceiver.launchHeadPopup re-checks the lock. -->
+        <receiver
+            android:name=".UnlockReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.USER_PRESENT" />
+            </intent-filter>
+        </receiver>
 
         <!-- v0.8 §4 widgets: next mission + mic shortcut. -->
         <receiver

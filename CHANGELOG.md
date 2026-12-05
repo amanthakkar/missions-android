@@ -1,5 +1,132 @@
 # Missions — changelog
 
+## v0.9 (versionCode 17) — Dec 4, 2026
+
+Refine pass: routine popup recovery, unlock popup recovery,
+Durable Object sequence allocator, Experiments panel. No new
+permissions. The Anton-side loop (`anton-loop/`) is unchanged.
+
+- **Nightly-pass popup fix (live).** When `RoutineReceiver.showRoutine`
+  cannot show the half-screen popup (locked phone or no overlay
+  grant), the routine now enqueues in the same `PendingQueue` FIFO
+  as regular missions (`enqueueRoutine`, deduped by routine id, one
+  queued routine per kind) and reopens on app-open via the same
+  `onResume` → `reopenPendingPopup` → `AlarmReceiver.launchHeadPopup`
+  path. The queue entry is removed when the routine popup finishes,
+  is dismissed ("Not now"), or the activity is destroyed. The
+  ActivityLog line is now written AFTER the show decision, so it
+  only claims "popup shown" when one actually showed (fallback
+  logs "queued, notification posted"). Routines shown directly are
+  never enqueued. A routine popup shown directly is still a
+  foreground launch; the unlock path still needs the overlay grant
+  (the phone's setting, not something to bypass).
+- **Popup-after-unlock verification for regular missions (live,
+  fixed).** User's Dec 4 report — missions arrive as notifications
+  only, no popup even after unlocking — traced to two gaps: (1)
+  `AlarmReceiver.launchHeadPopup` had no locked guard and no
+  routine handling; (2) nothing listened for the unlock event
+  itself. Fixed: `launchHeadPopup` now returns boolean, refuses
+  when locked, and handles routine entries (drops done/missing
+  routines, launches `OverlayActivity` with `EXTRA_ROUTINE_ID`);
+  new manifest-registered `UnlockReceiver` fires on
+  `ACTION_USER_PRESENT` (on Android's implicit-broadcast exception
+  list, so it fires on API 26+), returns early when locked, queue
+  empty, or overlay not granted, respects DND for mission heads,
+  and otherwise calls `launchHeadPopup`. `MainActivity.reopenPendingPopup`
+  now delegates to the same `launchHeadPopup`. No new popup
+  mechanism was invented. DND: unlock-triggered launch respects
+  DND for flexible mission heads; app-open reopen ignores DND
+  (user-initiated). Routines have no DND rule.
+- **KV sequence race → Durable Object migration (live, verified).**
+  `SequenceAllocator` DO in `worker.js` (same module, no new file),
+  binding `SEQ_ALLOCATOR` + migration tag `v0.9-do` in
+  `wrangler.toml` (free-plan note: the deploy API rejects
+  `new_classes` with error 10097 — the migration uses
+  `new_sqlite_classes`, same class, same tag). Increments run
+  inside `state.storage.transaction()` — the audit sketch's plain
+  get→put inside a DO handler can still interleave at an await
+  point, so the transaction is what makes this a fix rather than
+  a narrowing. `nextSeq()` routes through the DO stub
+  (`idFromName('missions-sync-seq')`), then best-effort writes
+  the seq back to KV `seq`; on DO error or a missing binding it
+  falls back to the old KV get→put. One-off seed via
+  `POST /seq-seed` (Anton-authed; the DO seed handler sets the
+  counter only when empty, never overwrites; re-seed is safe).
+  `persistEvent`'s KV event writes and the v0.8 fallback scan are
+  unchanged. Live verification Dec 4: seeded KV seq 122 → DO
+  seeded at 122; 20 concurrent POST /events returned 20 distinct
+  sequential seqs 124–143 (probe event took 123), 0 duplicates,
+  `gaps: []`; GET /sync shows all 21 with **zero recovered
+  entries in the walked window (seq > 122)**. The 123 `recovered`
+  entries in that response are all pre-migration orphans
+  (seq ≤ 122, from the old KV race era) — expected: the fallback
+  scan returns events at/below `since` by design, and the order
+  walk only covers seqs above `since`. `/health` now reports
+  `0.9`. Local node harness (stub env, in-memory KV + fake DO
+  binding wrapping the real `SequenceAllocator`) also passes:
+  seed idempotent, 20/20 distinct sequential seqs, `recovered:
+  []`, no junk mission, KV fallback allocates correctly.
+- **Experiments panel (live).** New panel in the Profile tab
+  (after Routines & Scheduling): EXPERIMENTS — four reversible
+  toggles, every default = current behaviour, core reliability
+  (alarms, queue, sync, deadline sweep) never gated:
+  `popup_vibrate` (default ON), `snooze_show_more` (default OFF),
+  `home_picks` (default ON — hides the "What should I do now?"
+  lanes), `success_animation` (default ON — GTA "Mission Passed"
+  overlay; off closes straight after Done / Doing Yes).
+  AUTOMATION RULES — the rules in force, visible: blocker
+  question at N snoozes (current `Prefs.blockerThreshold`,
+  changeable in Routines & Scheduling above); snoozing never
+  fails a mission (FAILED is deadline-miss only); automatic
+  moves never past a hard deadline (1 h buffer), max 3 auto-moves
+  then a human call; "when I get home" reviews after 24 h.
+  RECENT AUTOMATIC CHANGES — every automatic change the app
+  makes, with its reason and an Undo button. The one automatic
+  change today is "when I get home" (`onSnoozedUntilHome`):
+  recorded with the previous reminder time and reason
+  `waiting-arrival`; Undo restores the previous time + flexible
+  mode, clears the home context, re-schedules the alarm, marks
+  the entry undone, and logs to ActivityLog. User-chosen snoozes
+  are never logged here.
+- **Tests.** Host suite: 23 suites, 431 checks, all pass
+  (19 existing + 4 new: `PendingQueueCodecTest` 17,
+  `UnlockPopupPolicyTest` 6, `ExperimentsTest` 25,
+  `AutoChangeLogTest` 22). `LaunchSafetyTest` updated to 17/0.9.
+  APK verified: `dist/missions-v0.9.apk`, aapt2 reads
+  versionCode 17 / versionName 0.9, sha256
+  `5ea6fa63070ee5b8021759c670943e58c7f0afbf184d9d47c278b060e0b7472e`.
+- **Still needs User.** Install the v0.9 APK (the v0.8.2 install
+  was never confirmed — the phone was last verified on v0.7.1)
+  and confirm the "Draw over other apps" (overlay) grant: without
+  it, popups can only appear while the app is open, never on
+  unlock or from the background.
+- **Known limitations.** (1) `OverlayActivity` is `singleTop`
+  and `loadFromIntent` returns false for routine intents, so a
+  second routine intent arriving while a routine popup is open
+  finishes the activity and that routine is lost from view (it
+  stays in the DB as fired) — pre-existing v0.8 edge, out of
+  this pass's scope. (2) The 21 live DO-verification events
+  (`probe-1`, `seq-test-0..19-v09-do-verify`, seqs 123–143) stay
+  in the KV event log; they are actor `anton`, type `seq-test`,
+  mission_id 0 — the poll loop acks them silently and the app
+  ignores the unknown type, so nothing user-visible. (3) A
+  one-off Python-urllib POST /events during live verification
+  got a transient HTTP 403 from the edge while the identical
+  curl request succeeded seconds later (nothing was stored by
+  the failed calls — the probe took seq 123); cause not fully
+  established, likely a UA-based edge challenge; not a Worker
+  defect.
+- **Still open (unchanged).** Producer tokens (deliberately
+  unset), full Galaxy Watch companion, Doing-interval
+  configurability, AI window times, Tesla arrival signal.
+
+## v0.8.2 (versionCode 16) — Dec 2, 2026
+
+Re-release of v0.8.1 with no code changes — version bump only, so
+the file installs cleanly as a new download (the v0.8.1 file had
+already been downloaded twice on the phone and the file manager
+kept refusing to open it as an installer).
+
 ## v0.8.1 (versionCode 15) — Dec 1, 2026
 
 Anton-side loop + the import-echo fix. No new user-facing features;

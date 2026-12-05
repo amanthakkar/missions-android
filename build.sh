@@ -85,5 +85,5 @@ $BT/d8 --lib "$JAR" --min-api 26 --output build/dex \
 (cd build && zip -q unsigned.apk -j dex/classes.dex)
 $BT/zipalign -f 4 build/unsigned.apk build/aligned.apk
 $BT/apksigner sign --ks debug.keystore --ks-pass pass:android \
-  --key-pass pass:android --out dist/missions-v0.8.1.apk build/aligned.apk
-echo "Built dist/missions-v0.8.1.apk"
+  --key-pass pass:android --out dist/missions-v0.9.apk build/aligned.apk
+echo "Built dist/missions-v0.9.apk"

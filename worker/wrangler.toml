@@ -11,6 +11,19 @@ binding = "EVENTS_KV"
 id = "YOUR_KV_NAMESPACE_ID"
 preview_id = "YOUR_KV_NAMESPACE_ID"
 
+# Durable Object single-writer for the sequence counter (v0.9,
+# docs/KV-SEQUENCE-AUDIT.md, migration tag v0.9-do). One class,
+# one instance per name ('missions-sync-seq'); transactional
+# storage gives the atomic increment KV cannot.
+[durable_objects]
+bindings = [
+  { name = "SEQ_ALLOCATOR", class_name = "SequenceAllocator" },
+]
+
+[[migrations]]
+tag = "v0.9-do"
+new_sqlite_classes = ["SequenceAllocator"]
+
 # Secrets (never in this file — set with `wrangler secret put`):
 #   APP_TOKENS                 comma-separated per-device UUID tokens
 #   ANTON_TOKEN                shared secret for Anton-side calls (/acks)

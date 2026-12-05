@@ -25,10 +25,12 @@ import android.util.Log;
  * The popup launches OverlayActivity in routine mode. When the
  * phone is locked or the overlay permission is missing, a
  * notification is posted instead ("Home routine ready — tap to
- * run it"); tapping it opens the popup once unlocked. Routines
- * never fire while driving — there is no driving inference in
- * this build, so the arrival check only fires after the dwell;
- * the changelog says so plainly.
+ * run it") AND the routine is queued in the FIFO PendingQueue
+ * (v0.9): unlocking or opening the app reopens it through the
+ * same path as a fired mission. Tapping the notification opens
+ * the popup once unlocked. Routines never fire while driving —
+ * there is no driving inference in this build, so the arrival
+ * check only fires after the dwell; the changelog says so plainly.
  */
 public class RoutineReceiver extends BroadcastReceiver {
     private static final String TAG = "RoutineReceiver";
@@ -64,8 +66,19 @@ public class RoutineReceiver extends BroadcastReceiver {
                 "Nightly pass", "9 PM daily", labels);
         if (id == null) return;
         store.markFired(id);
-        ActivityLog.log(ctx, "Nightly routine — popup shown");
-        showRoutine(ctx, id, "Nightly pass — tap to run it");
+        // v0.9: the log line is written AFTER the show decision,
+        // and only claims a popup when one actually showed. When
+        // the popup cannot show, the routine is queued in the FIFO
+        // PendingQueue (same path as missions) so unlocking / opening
+        // the app brings it back — it no longer dies as a drawer
+        // notification nobody taps.
+        if (showRoutine(ctx, id, RoutineStore.KIND_NIGHT,
+                "Nightly pass — tap to run it")) {
+            ActivityLog.log(ctx, "Nightly routine — popup shown");
+        } else {
+            ActivityLog.log(ctx, "Nightly routine — queued, "
+                    + "notification posted (locked / overlay not granted)");
+        }
     }
 
     private void onArrival(Context ctx, long now) {
@@ -99,13 +112,22 @@ public class RoutineReceiver extends BroadcastReceiver {
         if (id == null) return;
         store.markFired(id);
         Prefs.setLastArrivalFireMillis(ctx, now);
-        ActivityLog.log(ctx, "Arrival walkthrough — popup shown");
-        showRoutine(ctx, id, "Welcome home — tap to run the walkthrough");
+        // v0.9: same honest-log + queue-on-fallback as the nightly
+        // pass (see onNight).
+        if (showRoutine(ctx, id, RoutineStore.KIND_ARRIVAL,
+                "Welcome home — tap to run the walkthrough")) {
+            ActivityLog.log(ctx, "Arrival walkthrough — popup shown");
+        } else {
+            ActivityLog.log(ctx, "Arrival walkthrough — queued, "
+                    + "notification posted (locked / overlay not granted)");
+        }
     }
 
-    /** Popup when possible, notification otherwise (locked / no
-     * overlay permission). */
-    private void showRoutine(Context ctx, String routineId, String notifText) {
+    /** Popup when possible, notification + FIFO queue otherwise
+     * (locked / no overlay permission). Returns true when the
+     * popup actually launched. */
+    private boolean showRoutine(Context ctx, String routineId, String kind,
+                                String notifText) {
         if (!AlarmReceiver.isDeviceLocked(ctx)
                 && android.provider.Settings.canDrawOverlays(ctx)) {
             Intent popup = new Intent(ctx, OverlayActivity.class);
@@ -113,14 +135,18 @@ public class RoutineReceiver extends BroadcastReceiver {
             popup.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             try {
                 ctx.startActivity(popup);
-                return;
+                return true;
             } catch (Exception e) {
                 Log.w(TAG, "routine popup failed, falling back: " + e);
             }
         }
+        // v0.9: queue the routine the same way a fired mission
+        // queues — reopenPendingPopup / UnlockReceiver bring it
+        // back on unlock or app-open, oldest first.
+        PendingQueue.enqueueRoutine(ctx, routineId, kind);
         NotificationManager nm = (NotificationManager)
                 ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null) return;
+        if (nm == null) return false;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
                     CHANNEL_ID, "Home routines",
@@ -141,5 +167,6 @@ public class RoutineReceiver extends BroadcastReceiver {
                 .setAutoCancel(true)
                 .build();
         nm.notify(ROUTINE_NOTIF_ID, n);
+        return false;
     }
 }

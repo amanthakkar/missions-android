@@ -15,11 +15,19 @@ import java.util.List;
  * unanswered, the second no longer overwrites the first — each gets
  * its own waiting notification and they reopen in order.
  *
- * Stored in SharedPreferences as a JSON array of {"id":..,"doing":..}
- * entries, oldest first. Survives the app being killed and the phone
- * restarting (alarms are re-scheduled by AlarmRescheduler; the queue
- * itself never needs re-arming). A mission is removed from the queue
- * the moment the user answers it (Done / Doing / Snooze / defer).
+ * v0.9: routines queue here too. A routine that cannot show its
+ * popup (locked phone / no overlay grant) is queued on fallback
+ * and reopened on app-open or unlock through the same FIFO path
+ * as missions. Entries are {"id":..,"doing":..} for missions and
+ * {"routine":"<uuid>","kind":"night"|"arrival"} for routines;
+ * the per-entry shape lives in PendingQueueCodec (host-tested).
+ *
+ * Stored in SharedPreferences as a JSON array, oldest first.
+ * Survives the app being killed and the phone restarting (alarms
+ * are re-scheduled by AlarmRescheduler; the queue itself never
+ * needs re-arming). A mission is removed from the queue the moment
+ * the user answers it (Done / Doing / Snooze / defer); a routine
+ * is removed when its popup is shown and finished or dismissed.
  */
 public final class PendingQueue {
     private static final String PREFS = "pending_queue";
@@ -34,14 +42,28 @@ public final class PendingQueue {
     private PendingQueue() {}
 
     /** One queued popup: the mission, and whether it is a "Did you
-     * do it?" Doing check rather than a due popup. */
+     * do it?" Doing check rather than a due popup. v0.9: a routine
+     * entry carries routineId/routineKind instead (missionId -1). */
     public static final class Entry {
         public final long missionId;
         public final boolean doingCheck;
+        public final String routineId;
+        public final String routineKind;
 
         public Entry(long missionId, boolean doingCheck) {
+            this(missionId, doingCheck, null, null);
+        }
+
+        public Entry(long missionId, boolean doingCheck,
+                     String routineId, String routineKind) {
             this.missionId = missionId;
             this.doingCheck = doingCheck;
+            this.routineId = routineId;
+            this.routineKind = routineKind;
+        }
+
+        public boolean isRoutine() {
+            return routineId != null;
         }
     }
 
@@ -52,9 +74,16 @@ public final class PendingQueue {
         try {
             JSONArray arr = new JSONArray(raw);
             for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.getJSONObject(i);
-                long id = o.optLong("id", -1);
-                if (id >= 0) out.add(new Entry(id, o.optBoolean("doing", false)));
+                PendingQueueCodec.EntryData d =
+                        PendingQueueCodec.decode(
+                                arr.getJSONObject(i).toString());
+                if (d == null) continue;
+                if (d.isRoutine()) {
+                    out.add(new Entry(-1, false, d.routineId,
+                            d.routineKind));
+                } else if (d.missionId >= 0) {
+                    out.add(new Entry(d.missionId, d.doingCheck));
+                }
             }
         } catch (Exception e) {
             // Corrupted queue: start empty rather than crash. The
@@ -68,10 +97,12 @@ public final class PendingQueue {
         JSONArray arr = new JSONArray();
         try {
             for (Entry e : queue) {
-                JSONObject o = new JSONObject();
-                o.put("id", e.missionId);
-                o.put("doing", e.doingCheck);
-                arr.put(o);
+                String encoded = e.isRoutine()
+                        ? PendingQueueCodec.encodeRoutine(
+                                e.routineId, e.routineKind)
+                        : PendingQueueCodec.encodeMission(
+                                e.missionId, e.doingCheck);
+                arr.put(new JSONObject(encoded));
             }
         } catch (Exception e) {
             return;
@@ -84,10 +115,46 @@ public final class PendingQueue {
     public static void enqueue(Context ctx, long missionId, boolean doingCheck) {
         List<Entry> q = load(ctx);
         for (Entry e : q) {
-            if (e.missionId == missionId) return;
+            if (!e.isRoutine() && e.missionId == missionId) return;
         }
         q.add(new Entry(missionId, doingCheck));
         save(ctx, q);
+    }
+
+    /** Append a routine to the queue (v0.9 fallback path), unless
+     * it is already queued. Only the latest routine of a kind is
+     * kept — an older unanswered nightly pass is replaced by
+     * tonight's, so the queue can never accumulate one routine
+     * per day while the app stays unopened. */
+    public static void enqueueRoutine(Context ctx, String routineId,
+                                      String kind) {
+        if (routineId == null) return;
+        List<Entry> q = load(ctx);
+        for (int i = q.size() - 1; i >= 0; i--) {
+            Entry e = q.get(i);
+            if (e.isRoutine() && routineId.equals(e.routineId)) return;
+            if (e.isRoutine() && kind != null
+                    && kind.equals(e.routineKind)) {
+                q.remove(i);
+            }
+        }
+        q.add(new Entry(-1, false, routineId, kind));
+        save(ctx, q);
+    }
+
+    /** Remove a routine from the queue (shown and finished, or
+     * dismissed, or no longer open). */
+    public static void removeRoutine(Context ctx, String routineId) {
+        if (routineId == null) return;
+        List<Entry> q = load(ctx);
+        boolean changed = false;
+        for (int i = q.size() - 1; i >= 0; i--) {
+            if (routineId.equals(q.get(i).routineId)) {
+                q.remove(i);
+                changed = true;
+            }
+        }
+        if (changed) save(ctx, q);
     }
 
     /** The oldest unanswered popup, or null when the queue is empty. */
@@ -96,12 +163,13 @@ public final class PendingQueue {
         return q.isEmpty() ? null : q.get(0);
     }
 
-    /** Remove a mission from the queue (answered, done, or invalid). */
+    /** Remove a mission from the queue (answered, done, or invalid).
+     * Routine entries are never touched — use removeRoutine. */
     public static void remove(Context ctx, long missionId) {
         List<Entry> q = load(ctx);
         boolean changed = false;
         for (int i = q.size() - 1; i >= 0; i--) {
-            if (q.get(i).missionId == missionId) {
+            if (!q.get(i).isRoutine() && q.get(i).missionId == missionId) {
                 q.remove(i);
                 changed = true;
             }

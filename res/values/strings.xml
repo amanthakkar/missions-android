@@ -74,7 +74,7 @@
     <string name="activity_log_empty">Nothing yet — missions firing and taps will show here.</string>
     <string name="failed_threshold_note">Mission Failed after 3 snoozes — your rule, decided Nov 28, 2026.</string>
     <string name="open_setup">Open setup</string>
-    <string name="version_label">Missions v0.7</string>
+    <string name="version_label">Missions v0.9</string>
 
     <!-- v0.5 M4: Potential inbox -->
     <string name="potential_title">Potential missions</string>

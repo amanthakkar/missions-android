@@ -200,14 +200,33 @@ public class AlarmReceiver extends BroadcastReceiver {
     }
 
     /**
-     * Launch the popup for the oldest queued mission (FIFO). Entries
-     * whose mission is done or gone are dropped and the next one is
-     * tried. Called when no popup is on screen.
+     * Launch the popup for the oldest queued entry (FIFO). Mission
+     * entries whose mission is done or gone are dropped and the
+     * next one is tried; routine entries whose routine is done or
+     * gone are dropped the same way (v0.9). Called when no popup
+     * is on screen. Returns true when a popup actually launched.
+     * Never launches over the lock screen — a locked phone keeps
+     * its entries queued for the unlock/app-open path.
      */
-    public static void launchHeadPopup(Context ctx) {
+    public static boolean launchHeadPopup(Context ctx) {
+        if (isDeviceLocked(ctx)) return false;
         for (int tries = 0; tries < 5; tries++) {
             PendingQueue.Entry head = PendingQueue.peek(ctx);
-            if (head == null) return;
+            if (head == null) return false;
+            if (head.isRoutine()) {
+                RoutineStore.Routine r =
+                        new RoutineStore(ctx).loadById(head.routineId);
+                if (r == null
+                        || RoutineStore.STATE_DONE.equals(r.state)) {
+                    PendingQueue.removeRoutine(ctx, head.routineId);
+                    continue;
+                }
+                Intent popup = new Intent(ctx, OverlayActivity.class);
+                popup.putExtra(OverlayActivity.EXTRA_ROUTINE_ID, r.id);
+                popup.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(popup);
+                return true;
+            }
             Mission m = new MissionStore(ctx).loadById(head.missionId);
             if (m == null || m.done) {
                 PendingQueue.remove(ctx, head.missionId);
@@ -224,8 +243,9 @@ public class AlarmReceiver extends BroadcastReceiver {
             }
             popup.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             ctx.startActivity(popup);
-            return;
+            return true;
         }
+        return false;
     }
 
     private void postFallbackNotification(Context ctx, Mission m) {

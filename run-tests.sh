@@ -1,5 +1,5 @@
 #!/bin/bash
-# Full host test suite for Missions (v0.8). Compiles each pure-logic
+# Full host test suite for Missions (v0.9). Compiles each pure-logic
 # class + its test with the JDK 17 toolchain and runs them. All
 # suites must pass; any failure exits non-zero.
 # SheetSyncTest is parser-only here (a synthetic 2-row CSV) — the
@@ -36,6 +36,10 @@ run SearchIndexTest $S/SearchIndex.java test/SearchIndexTest.java
 run VoiceSessionTest $S/VoiceSession.java test/VoiceSessionTest.java
 run ApiContractTest $S/ApiContract.java test/ApiContractTest.java
 run DeadlineCheckTest $S/DeadlineCheck.java $S/Mission.java $S/SchedulingPolicy.java $S/Recurrence.java test/DeadlineCheckTest.java
+run PendingQueueCodecTest $S/PendingQueueCodec.java test/PendingQueueCodecTest.java
+run UnlockPopupPolicyTest $S/UnlockPopupPolicy.java test/UnlockPopupPolicyTest.java
+run ExperimentsTest $S/Experiments.java test/ExperimentsTest.java
+run AutoChangeLogTest $S/AutoChangeLog.java test/AutoChangeLogTest.java
 
 # SheetSync parser check (synthetic CSV, 2 rows: one timed, one
 # no-deadline). Columns are positional: mission_id, title,
@@ -49,15 +53,15 @@ echo "=== SheetSyncTest"
 javac -encoding UTF-8 -d "$OUT/SheetSyncTest" $S/SheetSync.java $S/Potential.java test/SheetSyncTest.java
 java -cp "$OUT/SheetSyncTest" SheetSyncTest /tmp/sheet-sync-test.csv
 
-# v0.8 launch-crash regression guard: the Firebase auto-init
+# v0.9 launch-crash regression guard: the Firebase auto-init
 # provider must stay out of the manifest (lazy manual init in
-# FirebaseInit.java instead), the version must be 0.8.1/15, and
+# FirebaseInit.java instead), the version must be 0.9/17, and
 # both FCM entry points must call the lazy init.
 echo "=== LaunchSafetyTest"
-grep -q 'android:versionCode="15"' AndroidManifest.xml \
-  || { echo "FAIL: versionCode is not 15"; exit 1; }
-grep -q 'android:versionName="0.8.1"' AndroidManifest.xml \
-  || { echo "FAIL: versionName is not 0.8.1"; exit 1; }
+grep -q 'android:versionCode="17"' AndroidManifest.xml \
+  || { echo "FAIL: versionCode is not 17"; exit 1; }
+grep -q 'android:versionName="0.9"' AndroidManifest.xml \
+  || { echo "FAIL: versionName is not 0.9"; exit 1; }
 if grep -q 'android:name="com.google.firebase.provider.FirebaseInitProvider"' AndroidManifest.xml; then
   echo "FAIL: FirebaseInitProvider still declared in manifest"; exit 1
 fi

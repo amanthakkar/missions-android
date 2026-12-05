@@ -187,6 +187,12 @@ public class OverlayActivity extends Activity {
             Outbox.record(this, mission.id, "displayed", "system", null);
         }
 
+        // v0.9 experiment: the snooze sheet opens with the extra
+        // slots already expanded when the owner turned that on.
+        showMoreSnooze = Prefs.expEnabled(this,
+                Experiments.SNOOZE_SHOW_MORE,
+                Experiments.defaultOn(Experiments.SNOOZE_SHOW_MORE));
+
         buildShell();
         if (doingCheck) showDoingCheckView();
         else {
@@ -371,6 +377,9 @@ public class OverlayActivity extends Activity {
                     ActivityLog.log(OverlayActivity.this,
                             "Routine done: '" + routine.title + "'");
                 }
+                // v0.9: the routine was queued on fallback — its
+                // popup has now been shown and finished.
+                PendingQueue.removeRoutine(OverlayActivity.this, routineId);
                 actionTaken = true;
                 finish();
             }
@@ -385,7 +394,12 @@ public class OverlayActivity extends Activity {
         later.setGravity(Gravity.CENTER);
         later.setPadding(0, dp(10), 0, 0);
         later.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { finish(); }
+            @Override public void onClick(View v) {
+                // v0.9: dismissed, not done — the queued entry goes
+                // too, or the pass would reopen on the next app-open.
+                PendingQueue.removeRoutine(OverlayActivity.this, routineId);
+                finish();
+            }
         });
         v.addView(later);
 
@@ -479,6 +493,13 @@ public class OverlayActivity extends Activity {
         super.onDestroy();
         stopDoingTicker();
         PendingQueue.setPopupVisible(this, false);
+        // v0.9: a routine popup that is gone for any reason (back
+        // press, system kill of the activity) must not reappear
+        // from the queue — its run is over; the checklist state
+        // stays in RoutineStore.
+        if (routineMode) {
+            PendingQueue.removeRoutine(this, routineId);
+        }
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
             getOnBackInvokedDispatcher()
                     .unregisterOnBackInvokedCallback(backCallback);
@@ -513,8 +534,13 @@ public class OverlayActivity extends Activity {
         }
     }
 
-    /** Strong, unmistakable vibration pattern when the popup fires (v0.3). */
+    /** Strong, unmistakable vibration pattern when the popup fires (v0.3).
+     * v0.9 experiment: the owner can turn it off in the panel. */
     private void vibrateHeavy() {
+        if (!Prefs.expEnabled(this, Experiments.POPUP_VIBRATE,
+                Experiments.defaultOn(Experiments.POPUP_VIBRATE))) {
+            return;
+        }
         try {
             Vibrator vib = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
             if (vib == null || !vib.hasVibrator()) return;
@@ -867,9 +893,7 @@ public class OverlayActivity extends Activity {
         ActivityLog.log(this, "Done (popup): '" + mission.title + "'"
                 + (advanced ? " — next occurrence scheduled"
                             : " — saved locally"));
-        showPassedOverlay(new Runnable() {
-            @Override public void run() { closeAfterAction(); }
-        });
+        showPassedOrClose();
     }
 
     // ---------------- "Doing" mode (v0.4) ----------------
@@ -1134,9 +1158,7 @@ public class OverlayActivity extends Activity {
                 this, mission, "aman", "doing-check");
         ActivityLog.log(this, "Doing check: Yes — '" + mission.title + "' done"
                 + (advanced ? " — next occurrence scheduled" : ""));
-        showPassedOverlay(new Runnable() {
-            @Override public void run() { closeAfterAction(); }
-        });
+        showPassedOrClose();
     }
 
     /** Check answered No: ask again in 5 minutes (the user's decision —
@@ -1611,11 +1633,36 @@ public class OverlayActivity extends Activity {
         parent.addView(row);
     }
 
+    /** Record one automatic change in the Experiments panel log
+     * (v0.9): reason + previous time, so it can be shown and
+     * undone. Called before the mission is saved with the change. */
+    private void recordAutoChange(long fromMillis, long toMillis,
+                                  String reason, String explanation) {
+        java.util.List<AutoChangeLog.Change> log =
+                AutoChangeLog.decode(Prefs.autoChangeLogRaw(this));
+        AutoChangeLog.Change c = new AutoChangeLog.Change();
+        c.missionId = mission.id;
+        c.title = mission.title;
+        c.fromMillis = fromMillis;
+        c.toMillis = toMillis;
+        c.reason = reason;
+        c.explanation = explanation;
+        c.atMillis = System.currentTimeMillis();
+        c.undone = false;
+        Prefs.setAutoChangeLogRaw(this,
+                AutoChangeLog.encode(AutoChangeLog.record(log, c)));
+    }
+
     /** "When I get home": a waiting state, not a time. The mission
      * waits for the arrival routine; a fallback review time (+24h)
      * still fires so it can never be lost. Recorded as a snooze
      * with waiting:"arrival-home" — never as a user failure. */
     private void onSnoozedUntilHome() {
+        // v0.9: this is an automatic change (the app applies the
+        // wait + 24 h fallback review) — record the reason and the
+        // previous reminder time so the Experiments panel can show
+        // it and undo it.
+        long prevReminder = mission.nextReminderMillis;
         mission.delayCount++;
         mission.scheduleMode = SchedulingPolicy.MODE_CONTEXT;
         mission.contexts = "home";
@@ -1624,6 +1671,10 @@ public class OverlayActivity extends Activity {
         mission.done = false;
         mission.doingUntilMillis = 0;
         mission.deferredUntilMillis = 0;
+        recordAutoChange(prevReminder, 0,
+                SchedulingPolicy.REASON_WAITING_ARRIVAL,
+                "Waiting for arrival home; reviews at the fallback "
+                        + "time if arrival is never detected.");
         store.save(mission, "snoozed", "aman",
                 OutboxPolicy.obj(
                         OutboxPolicy.pair("waiting", "arrival-home"),
@@ -2203,6 +2254,20 @@ public class OverlayActivity extends Activity {
     // ---------------- GTA overlays ----------------
 
     /** Gold MISSION PASSED! overlay: pop-in, ~2.15 s, then `after`. */
+    /** GTA "Passed" overlay after Done / Doing Yes — or straight
+     * to the close when the owner turned the animation off
+     * (v0.9 experiment: success_animation). */
+    private void showPassedOrClose() {
+        if (Prefs.expEnabled(this, Experiments.SUCCESS_ANIMATION,
+                Experiments.defaultOn(Experiments.SUCCESS_ANIMATION))) {
+            showPassedOverlay(new Runnable() {
+                @Override public void run() { closeAfterAction(); }
+            });
+        } else {
+            closeAfterAction();
+        }
+    }
+
     private void showPassedOverlay(final Runnable after) {
         final FrameLayout overlay = new FrameLayout(this);
         overlay.setBackgroundColor(Color.parseColor("#A6080810"));

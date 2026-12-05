@@ -204,6 +204,26 @@ public class RoutineStore {
         return out;
     }
 
+    /** One routine by id, or null. Used by the FIFO popup path
+     * (v0.9) to validate a queued routine before showing it. */
+    public Routine loadById(String id) {
+        if (id == null) return null;
+        try {
+            SQLiteDatabase db = helper.getReadableDatabase();
+            Cursor c = db.query(MissionDbHelper.T_ROUTINES, null,
+                    "id=?", new String[]{id},
+                    null, null, null, "1");
+            try {
+                if (c.moveToFirst()) return fromCursor(c);
+            } finally {
+                c.close();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "loadById failed: " + e);
+        }
+        return null;
+    }
+
     /** The latest pending/fired routine of a kind (the one the popup
      * should show), or null. */
     public Routine latestOpen(String kind) {

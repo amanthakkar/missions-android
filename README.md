@@ -1,4 +1,4 @@
-# Missions — native Android reminders app (v0.8)
+# Missions — native Android reminders app (v0.9)
 
 Package `com.example.reminders`, label "Missions". Plain Java, zero third-party
 libraries. Built with the manual headless pipeline (javac → d8 → aapt2 →

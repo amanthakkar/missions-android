@@ -1,13 +1,13 @@
-# Missions sync relay — Cloudflare Worker (v0.8)
+# Missions sync relay — Cloudflare Worker (v0.9)
 
 Plain JavaScript, no build step, Cloudflare Workers runtime APIs
-only (fetch, KV, WebCrypto). No npm dependencies. The Worker is the
+only (fetch, KV, WebCrypto, Durable Objects). No npm dependencies. The Worker is the
 event sequencer + durable store between the Android app and Anton:
 the app POSTs outbox events, Anton consumes them and POSTs acks back,
 the app polls `GET /sync` for those acks.
 
-**Status: v0.8.1 deployed Dec 1, 2026** (Worker `/health` reports
-0.8.1; the replay guard ignores title-less creates). `PRODUCER_TOKENS`
+**Status: v0.9 deployed Dec 4, 2026** (Worker `/health` reports
+0.9; the replay guard ignores title-less creates). `PRODUCER_TOKENS`
 is still deliberately unset — `POST /api/v1/events` 401s every
 producer until it is set, and Anton publishes through POST /events
 with the device token instead (actor `anton`).
@@ -29,13 +29,15 @@ with the device token instead (actor `anton`).
 | POST | `/monitors` | `X-Anton-Token` | Upsert one monitor (`id` required). → `{ok:true, monitor}`. |
 | DELETE | `/monitors/:id` | `X-Anton-Token` | Remove one monitor. |
 | POST | `/api/v1/events` | `X-Producer-Token` | Universal producer API (see below). |
-| GET | `/health` | none | `{ok:true, service:"missions-sync", version:"0.8.1"}` |
+| POST | `/seq-seed` | `X-Anton-Token` | v0.9 one-off migration: seed the DO counter from KV `seq`. |
+| GET | `/health` | none | `{ok:true, service:"missions-sync", version:"0.9"}` |
 
 ## Storage
 
 KV namespace `EVENTS_KV`:
 - `event:<event_id>` — stored event JSON (dedupe by id).
-- `seq` — server sequence counter (ordering authority).
+- `seq` — server sequence counter, kept in sync from the DO (v0.9;
+  the Durable Object is the ordering authority).
 - `order:<seq>` — event_id, so `/sync` can replay new events.
 - `ack:<event_id>` — `"1"` once Anton consumed the event.
 - `voice:<event_id>` — raw voice-note audio bytes (v0.8).
@@ -43,17 +45,22 @@ KV namespace `EVENTS_KV`:
 - `monitor:<id>` — monitor JSON published by Anton (v0.8).
 - `rl:<token>:<minute>` — per-producer rate-limit counter, 120s TTL (v0.8, best effort).
 
-## Sequence safety (v0.8 — read this before trusting `seq`)
+## Sequence safety (v0.9 — the race is fixed)
 
 KV `get` → `put` is **not atomic**: two concurrent writers can
 share one `seq`, and the later `order:<seq>` write hides the earlier
-event from an order-only replay. The hazard is real in this code.
-v0.8 mitigates it — `/sync` and the read-model replay now ALSO scan
-`event:` keys and surface anything the order walk missed
-(`recovered` in `/sync`) — but it does **not** fix the race. The
-proper fix is a Durable Object single-writer. Full audit, residual
-risk, and the smallest DO migration sketch:
-`../docs/KV-SEQUENCE-AUDIT.md`. Do not claim the race is fixed.
+event from an order-only replay. v0.9 fixes it with a Durable Object
+single-writer (`SequenceAllocator`, binding `SEQ_ALLOCATOR`,
+migration tag `v0.9-do`): `nextSeq()` routes through the DO stub,
+which increments inside a storage transaction; KV `seq` is kept in
+sync best-effort. If the DO is ever unavailable, `nextSeq()` falls
+back to the KV path (dupes recovered by the scan below).
+`/sync` and the read-model replay ALSO scan `event:` keys and
+surface anything the order walk missed (`recovered` in `/sync`) —
+belt-and-braces, and it covers pre-migration orphans. `recovered`
+should stay empty now; a non-empty value means a pre-migration
+orphan or a new bug. Full audit + migration sketch + v0.9 addendum:
+`../docs/KV-SEQUENCE-AUDIT.md`.
 
 ## Voice flow (v0.8)
 

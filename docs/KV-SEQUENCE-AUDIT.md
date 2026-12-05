@@ -165,3 +165,59 @@ is benign there).
   behaviour under concurrent uploads, not data loss.)
 - After the DO migration, `recovered` should stay empty; a
   non-empty value then means a pre-migration orphan or a new bug.
+
+---
+
+## Addendum — v0.9: Durable Object migration implemented (Dec 4, 2026)
+
+Implemented exactly per the sketch above, with one deliberate
+strengthening: the DO increments inside `state.storage.transaction()`.
+The sketch's plain get→put inside a DO handler can still interleave
+at an await point; the transaction is the actual atomic primitive,
+so the DO is a fix, not a narrowing of the race window.
+
+What shipped (worker.js + wrangler.toml):
+
+- `export class SequenceAllocator` in worker.js (same module, no new
+  file): `POST /seed {seq}` sets the counter only when it is
+  currently empty (never overwrites a live counter; re-seed returns
+  the current value with `seeded:false`); any other fetch allocates
+  the next seq inside a storage transaction.
+- `wrangler.toml`: `[durable_objects]` binding `SEQ_ALLOCATOR` /
+  `SequenceAllocator` + `[[migrations]]` tag `v0.9-do`,
+  `new_sqlite_classes = ["SequenceAllocator"]`. Note: the audit
+  sketch says `new_classes`, but the account is on a free plan and
+  the deploy API rejects that with error 10097 — free plans must
+  use a `new_sqlite_classes` migration. Same class, same tag, same
+  transactional storage API (`state.storage.transaction()` works
+  on SQLite-backed DOs).
+- `nextSeq()` routes through the DO stub
+  (`idFromName('missions-sync-seq')`), then best-effort writes the
+  returned seq back to KV `seq` so `/sync`'s order walk and any KV
+  fallback stay near-current. On DO error or a missing binding it
+  falls back to the old KV get→put (dupes recovered by the v0.8
+  fallback scan, unchanged).
+- One-off seed route `POST /seq-seed` (Anton-authed via existing
+  `isAntonAuthed`): reads KV `seq` and calls the DO's internal
+  `POST /seed`. The DO's seed handler is only reachable through
+  this route.
+- `persistEvent`'s KV event writes unchanged; the v0.8 fallback scan
+  unchanged (belt-and-braces; also covers pre-migration orphans).
+- `/health` version is now `0.9`.
+
+Verification (local node harness, stub env with in-memory KV and a
+fake DO binding wrapping the real `SequenceAllocator` with a
+serialised fake transaction — harness at /tmp/do-harness.mjs, not
+shipped): seeded KV seq 122 → DO seeded at 122; re-seed idempotent
+(`seeded:false`); 20 concurrent POST /events returned 20 distinct,
+sequential seqs 123–142; GET /sync showed all 20 with
+`recovered: []` and `gaps: []`; GET /missions showed no junk
+mission; env without the binding fell back to the KV path (501).
+Live verification after deploy: same 20-concurrent shape against
+the deployed Worker (see CHANGELOG v0.9).
+
+What to watch now: `recovered` should stay empty in production.
+A non-empty value now means a pre-migration orphan or a new bug —
+not the race. If the DO is ever unavailable, `nextSeq()` silently
+falls back to KV; a burst of `recovered` entries after a DO outage
+is the expected signature of that fallback, not data loss.

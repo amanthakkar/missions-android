@@ -357,28 +357,16 @@ public class MainActivity extends Activity {
 
     /**
      * A popup fired but was never answered (e.g. Home swipe, app
-     * killed): bring the oldest one straight back (FIFO order). The
-     * pending flag is cleared by the popup's action.
+     * killed, phone locked): bring the oldest one straight back
+     * (FIFO order). Delegates to AlarmReceiver.launchHeadPopup,
+     * which also handles queued routines (v0.9) and never launches
+     * over a lock screen. The pending entry is cleared by the
+     * popup's action.
      */
     private boolean reopenPendingPopup() {
-        for (int tries = 0; tries < 5; tries++) {
-            PendingQueue.Entry e = PendingQueue.peek(this);
-            if (e == null) return false;
-            Mission m = store.loadById(e.missionId);
-            if (m == null || m.done
-                    || (e.doingCheck && !Doing.isInDoingMode(m.doingUntilMillis))) {
-                PendingQueue.remove(this, e.missionId);
-                continue;
-            }
-            Intent i = new Intent(this, OverlayActivity.class);
-            i.putExtra(AlarmScheduler.EXTRA_MISSION_ID, m.id);
-            if (e.doingCheck) {
-                i.putExtra(AlarmScheduler.EXTRA_DOING_CHECK, true);
-            }
-            startActivity(i);
-            return true;
-        }
-        return false;
+        if (PendingQueue.peek(this) == null) return false;
+        if (AlarmReceiver.isDeviceLocked(this)) return false;
+        return AlarmReceiver.launchHeadPopup(this);
     }
 
     // ---------------- tabs ----------------
@@ -670,7 +658,10 @@ public class MainActivity extends Activity {
         content.addView(search);
 
         // "What should I do now?" — on-device picks only (no backend
-        // ranking exists yet; the label says so).
+        // ranking exists yet; the label says so). v0.9 experiment:
+        // the lanes hide when the owner turns Home picks off.
+        if (Prefs.expEnabled(this, Experiments.HOME_PICKS,
+                Experiments.defaultOn(Experiments.HOME_PICKS))) {
         content.addView(UiKit.sectionHeader(this,
                 "WHAT SHOULD I DO NOW? · ON-DEVICE PICKS"));
         final String[] pickLabels = {"Quick wins", "Low effort",
@@ -710,6 +701,7 @@ public class MainActivity extends Activity {
                 content.addView(buildRow(m, false));
             }
         }
+        } // Home picks experiment
 
         // Next immediate mission + active Doing session, LARGE.
         Mission next = nextImmediate(all, now);
@@ -1851,6 +1843,9 @@ public class MainActivity extends Activity {
         // v0.8 settings (§3, §5, §9): routines, scheduling, DND.
         buildV08Settings();
 
+        // v0.9: experiments panel + automation rules + undo.
+        buildExperimentsPanel();
+
         content.addView(UiKit.sectionHeader(this, getString(R.string.activity_log_title)));
         LinearLayout logPanel = new LinearLayout(this);
         logPanel.setOrientation(LinearLayout.VERTICAL);
@@ -2132,6 +2127,147 @@ public class MainActivity extends Activity {
                 "Not wired — geofence + manual \"I'm home\" only.");
         addProfileRow("Weekly review (Sat 10 AM)",
                 "Not scheduled from here — ask in chat to set it up.");
+    }
+
+    // ---------------- v0.9 experiments panel ----------------
+
+    /** Reversible UI/behaviour variations, the automation rules
+     * in force, and the recent automatic changes with undo
+     * (brief "Experiments and daily-use iteration"). Every switch
+     * defaults to how the app already behaves; core reliability
+     * (alarms, queue, sync, deadline sweep) is never gated here. */
+    private void buildExperimentsPanel() {
+        content.addView(UiKit.sectionHeader(this, "EXPERIMENTS"));
+        TextView note = new TextView(this);
+        note.setText("Reversible variations — every switch defaults to "
+                + "how the app already behaves. Reminders, alarms "
+                + "and sync never depend on these.");
+        note.setTextColor(UiKit.MUTED);
+        note.setTextSize(13);
+        note.setPadding(0, 0, 0, dp(4));
+        content.addView(note);
+
+        for (final Experiments.Experiment e : Experiments.ALL) {
+            final boolean on = Prefs.expEnabled(this, e.id, e.defaultOn);
+            addToggleRow(e.title, e.blurb, on, new Runnable() {
+                @Override public void run() {
+                    Prefs.setExpEnabled(MainActivity.this, e.id, !on);
+                    refreshContent();
+                }
+            });
+        }
+
+        content.addView(UiKit.sectionHeader(this, "AUTOMATION RULES"));
+        addProfileRow("Blocked prompt",
+                Prefs.blockerThreshold(this)
+                        + " snoozes → blocker question "
+                        + "(change it in Routines & Scheduling above)");
+        addProfileRow("Snoozing never fails",
+                "FAILED is deadline-miss only — postponing a mission "
+                        + "never fails it.");
+        addProfileRow("Automatic moves",
+                "Never past a hard deadline (1 h buffer); max 3 "
+                        + "auto-moves, then a human call.");
+        addProfileRow("Waiting for arrival",
+                "\"When I get home\" reviews after 24 h so nothing "
+                        + "is ever lost.");
+
+        content.addView(UiKit.sectionHeader(this,
+                "RECENT AUTOMATIC CHANGES"));
+        final List<AutoChangeLog.Change> changes =
+                AutoChangeLog.decode(Prefs.autoChangeLogRaw(this));
+        if (changes.isEmpty()) {
+            TextView none = new TextView(this);
+            none.setText("No automatic changes yet.");
+            none.setTextColor(UiKit.MUTED);
+            none.setTextSize(14);
+            content.addView(none);
+        } else {
+            for (int i = 0; i < changes.size(); i++) {
+                final int index = i;
+                final AutoChangeLog.Change c = changes.get(i);
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(0, dp(8), 0, dp(8));
+                LinearLayout texts = new LinearLayout(this);
+                texts.setOrientation(LinearLayout.VERTICAL);
+                LinearLayout.LayoutParams tp =
+                        new LinearLayout.LayoutParams(
+                                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                texts.setLayoutParams(tp);
+                TextView l = new TextView(this);
+                l.setText(c.title);
+                l.setTextColor(UiKit.INK);
+                l.setTextSize(15);
+                l.setTypeface(null, Typeface.BOLD);
+                texts.addView(l);
+                TextView h = new TextView(this);
+                String when = c.toMillis > 0
+                        ? "moved to " + DateFormat.format(
+                                "EEE h:mm a", c.toMillis)
+                        : "waiting for arrival";
+                h.setText((c.undone ? "Undone · " : "")
+                        + when + " — "
+                        + SchedulingPolicy.reasonLabel(c.reason));
+                h.setTextColor(UiKit.MUTED);
+                h.setTextSize(12);
+                texts.addView(h);
+                row.addView(texts);
+                if (!c.undone) {
+                    Button undo = UiKit.secondaryButton(this, "Undo");
+                    undo.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            undoAutoChange(index);
+                        }
+                    });
+                    row.addView(undo);
+                }
+                content.addView(row);
+                View div = new View(this);
+                div.setBackgroundColor(Color.parseColor("#E0E3E8"));
+                content.addView(div, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
+            }
+        }
+    }
+
+    /** Undo one automatic change: restore the previous reminder
+     * time (and flexible mode when the change was a wait), then
+     * re-schedule the alarm and mark the entry undone. */
+    private void undoAutoChange(int index) {
+        List<AutoChangeLog.Change> changes =
+                AutoChangeLog.decode(Prefs.autoChangeLogRaw(this));
+        if (index < 0 || index >= changes.size()) return;
+        AutoChangeLog.Change c = changes.get(index);
+        if (c.undone) return;
+        Mission m = store.loadById(c.missionId);
+        if (m == null || m.done) {
+            Toast.makeText(this, "That mission is gone or done",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        m.nextReminderMillis = c.fromMillis;
+        if (c.toMillis == 0) {
+            // The change was a wait, not a time: restore the
+            // flexible schedule and clear the home context.
+            m.scheduleMode = SchedulingPolicy.MODE_FLEXIBLE;
+            m.contexts = "";
+        }
+        store.save(m, "reminder_rescheduled", "aman",
+                OutboxPolicy.obj(
+                        OutboxPolicy.pair("reason", "undo-auto-change"),
+                        OutboxPolicy.pairLong("previous", c.fromMillis)));
+        AlarmScheduler.schedule(this, m);
+        Prefs.setAutoChangeLogRaw(this,
+                AutoChangeLog.encode(
+                        AutoChangeLog.markUndone(changes, index)));
+        ActivityLog.log(this, "Undid auto-change: '" + m.title
+                + "' back to " + DateFormat.format(
+                        "EEE h:mm a", c.fromMillis));
+        Toast.makeText(this, "Undid: '" + m.title + "'",
+                Toast.LENGTH_SHORT).show();
+        refreshContent();
     }
 
     private interface StepperCallback {

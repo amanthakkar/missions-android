@@ -46,6 +46,7 @@ public final class Prefs {
     public static final String KEY_RESPECT_DND = "respect_dnd";
     public static final String KEY_ARRIVAL_ENTRY = "arrival_entry_millis";
     public static final String KEY_LAST_ARRIVAL_FIRE = "last_arrival_fire_millis";
+    public static final String KEY_AUTO_CHANGE_LOG = "auto_change_log";
 
     public static final String MODE_HOME = "home";
     public static final String MODE_WORK = "work";
@@ -158,6 +159,31 @@ public final class Prefs {
 
     public static void setRespectDnd(Context ctx, boolean respect) {
         prefs(ctx).edit().putBoolean(KEY_RESPECT_DND, respect).apply();
+    }
+
+    /** Experiments panel (v0.9): per-experiment override. Only
+     * stored when the owner flips a switch; absent means the
+     * shipped default (Experiments.defaultOn). */
+    public static boolean expEnabled(Context ctx, String id,
+                                     boolean defaultOn) {
+        if (id == null) return defaultOn;
+        return prefs(ctx).getBoolean("exp_" + id, defaultOn);
+    }
+
+    public static void setExpEnabled(Context ctx, String id, boolean on) {
+        if (id == null) return;
+        prefs(ctx).edit().putBoolean("exp_" + id, on).apply();
+    }
+
+    /** Automatic-change log (v0.9): one encoded string, owned by
+     * AutoChangeLog (encode/decode). */
+    public static String autoChangeLogRaw(Context ctx) {
+        return prefs(ctx).getString(KEY_AUTO_CHANGE_LOG, "");
+    }
+
+    public static void setAutoChangeLogRaw(Context ctx, String raw) {
+        prefs(ctx).edit().putString(KEY_AUTO_CHANGE_LOG,
+                raw == null ? "" : raw).apply();
     }
 
     /** Home-geofence entry time (0 = not currently home / no

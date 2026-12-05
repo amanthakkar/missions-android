@@ -1,8 +1,8 @@
 /**
- * Missions sync relay — Cloudflare Worker (v0.8).
+ * Missions sync relay — Cloudflare Worker (v0.9).
  *
  * Plain JavaScript, no build step, Cloudflare Workers runtime APIs
- * only (fetch, KV, WebCrypto). No npm dependencies.
+ * only (fetch, KV, WebCrypto, Durable Objects). No npm dependencies.
  *
  * What it is: the event sequencer + durable store between the
  * Android app and Anton. The app POSTs outbox events; Anton's side
@@ -66,14 +66,16 @@
  *    producer API: capability-gated, idempotent by event_id (UUID),
  *    60 req/min per token, stored in the same event log so /sync
  *    replays it. See README + docs/KV-SEQUENCE-AUDIT.md.
+ *  - POST /seq-seed (v0.9, Anton token) -> one-off migration:
+ *    seeds the Durable Object counter from the KV `seq` value.
  *
- * Sequence safety (v0.8): KV get->put is NOT atomic — two concurrent
- * writers can share one seq and the later order:<seq> write hides the
- * earlier event from an order-only replay. /sync and replay() now
- * ALSO scan event: keys and surface anything the order scan missed
- * (see `recovered` in /sync). This mitigates, it does not fix, the
- * race; the real fix is a Durable Object single-writer — see
- * docs/KV-SEQUENCE-AUDIT.md. Do not claim otherwise.
+ * Sequence safety (v0.9): the counter moved to a Durable Object
+ * single-writer (SequenceAllocator, below; binding + migration
+ * tag v0.9-do in wrangler.toml). nextSeq() routes through the DO
+ * stub; the KV `seq` key is kept in sync (best effort) so /sync's
+ * order walk stays current. The v0.8 fallback scan (event: keys,
+ * `recovered` in /sync) stays as belt-and-braces — it also covers
+ * pre-migration orphans. See docs/KV-SEQUENCE-AUDIT.md.
  *
  * Sheets seam: until the service-account secret exists, the Sheet
  * mirror is maintained by Anton's side (the google_sheets connector)
@@ -214,17 +216,87 @@ async function checkRateLimit(env, token) {
 }
 
 /**
- * Allocate the next server sequence number.
+ * Sequence allocator — Durable Object single-writer (v0.9).
  *
- * NOT ATOMIC. KV has no compare-and-swap / increment: two concurrent
- * callers can both read N, both write N+1, and both receive N+1.
- * The later `order:<seq>` write then hides the earlier event from an
- * order-only replay (the event row itself survives under event:<id>
- * and is recovered by the fallback scan in handleSync/replay).
- * See docs/KV-SEQUENCE-AUDIT.md — do not "fix" this by re-reading
- * here; the real fix is a Durable Object single-writer.
+ * The audit (docs/KV-SEQUENCE-AUDIT.md) prescribes a Durable
+ * Object with transactional storage as the real fix for the KV
+ * get→put race. One DO instance (idFromName('missions-sync-seq'))
+ * owns the counter; every increment runs inside a storage
+ * transaction, which is the actual atomic primitive — a plain
+ * get→put pair inside a DO handler can still interleave at an
+ * await point, so the transaction is what makes this a fix rather
+ * than a narrowing of the race window.
+ *
+ * Routes:
+ *  - POST /seed {seq} — one-off migration: sets the counter to
+ *    `seq` only when the counter is currently empty (0 / unset);
+ *    never overwrites a live counter. Idempotent: a re-seed
+ *    returns the current value with seeded:false.
+ *  - any other fetch — allocates the next sequence number.
+ */
+export class SequenceAllocator {
+  constructor(state) {
+    this.state = state;
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === '/seed' && request.method === 'POST') {
+      let body = {};
+      try { body = await request.json(); } catch { /* ignore */ }
+      const seed = parseInt(body.seq, 10);
+      if (!Number.isFinite(seed) || seed < 0) {
+        return jsonResponse(
+          { ok: false, error: 'seq must be a non-negative integer' }, 400);
+      }
+      const result = await this.state.storage.transaction(async (txn) => {
+        const cur = (await txn.get('seq')) || 0;
+        if (cur > 0) return { ok: true, seq: cur, seeded: false };
+        await txn.put('seq', seed);
+        return { ok: true, seq: seed, seeded: true };
+      });
+      return jsonResponse(result);
+    }
+    // Default: allocate the next sequence number, atomically.
+    const seq = await this.state.storage.transaction(async (txn) => {
+      const n = ((await txn.get('seq')) || 0) + 1;
+      await txn.put('seq', n);
+      return n;
+    });
+    return jsonResponse({ seq });
+  }
+}
+
+/**
+ * Allocate the next server sequence number (v0.9: Durable Object
+ * single-writer; see docs/KV-SEQUENCE-AUDIT.md).
+ *
+ * The DO owns the counter. The KV `seq` key is kept in sync
+ * (best effort) so /sync's order walk and the pre-DO fallback
+ * stay near-current. If the DO binding is absent (local dev
+ * without the binding) or the stub call fails, fall back to the
+ * old KV get→put — events still flow, and the v0.8 fallback scan
+ * in handleSync/replay recovers any duplicate.
  */
 async function nextSeq(env) {
+  if (env.SEQ_ALLOCATOR) {
+    try {
+      const id = env.SEQ_ALLOCATOR.idFromName('missions-sync-seq');
+      const stub = env.SEQ_ALLOCATOR.get(id);
+      const res = await stub.fetch('https://do/next');
+      if (res.ok) {
+        const { seq } = await res.json();
+        try {
+          await env.EVENTS_KV.put('seq', String(seq));
+        } catch {
+          // KV sync is best effort; the DO is the authority.
+        }
+        return seq;
+      }
+    } catch (e) {
+      // Fall through to the KV path below.
+    }
+  }
   const raw = await env.EVENTS_KV.get('seq');
   const n = (raw ? parseInt(raw, 10) : 0) + 1;
   await env.EVENTS_KV.put('seq', String(n));
@@ -1004,8 +1076,32 @@ export default {
       if (request.method === 'POST' && path === '/api/v1/events') {
         return await handleApiV1Events(request, env);
       }
+      if (request.method === 'POST' && path === '/seq-seed') {
+        // v0.9 one-off migration: seed the Durable Object counter
+        // from the KV `seq` value so sequence numbers continue
+        // without reuse. Anton-authed only; the DO seed handler
+        // sets the counter only when it is currently empty, so a
+        // re-run is safe (returns the live counter, seeded:false).
+        if (!isAntonAuthed(request, env)) {
+          return jsonResponse({ ok: false, error: 'unauthorized' }, 401);
+        }
+        if (!env.SEQ_ALLOCATOR) {
+          return jsonResponse(
+            { ok: false, error: 'no SEQ_ALLOCATOR binding' }, 500);
+        }
+        const kvSeq = parseInt((await env.EVENTS_KV.get('seq')) || '0', 10) || 0;
+        const id = env.SEQ_ALLOCATOR.idFromName('missions-sync-seq');
+        const stub = env.SEQ_ALLOCATOR.get(id);
+        const res = await stub.fetch('https://do/seed', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ seq: kvSeq }),
+        });
+        const out = await res.json();
+        return jsonResponse({ ok: true, kvSeq, ...out });
+      }
       if (request.method === 'GET' && path === '/health') {
-        return jsonResponse({ ok: true, service: 'missions-sync', version: '0.8.1' });
+        return jsonResponse({ ok: true, service: 'missions-sync', version: '0.9' });
       }
       return jsonResponse({ ok: false, error: 'not found' }, 404);
     } catch (err) {
